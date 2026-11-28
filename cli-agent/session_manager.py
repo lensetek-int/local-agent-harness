@@ -229,6 +229,42 @@ class SessionManager:
         except Exception as e:
             print(f"[WARN] Gagal menyimpan session turn: {e}")
 
+    def fork_session(self, source_session_id: str, up_to_index: int, workspace: str | Path | None = None, model_name: str = "") -> dict:
+        """Membuat session baru dari cabang riwayat pesan hingga up_to_index (inklusif)."""
+        src = self.load_session(source_session_id) or {}
+        src_msgs = list(src.get("messages") or [])
+        sliced = src_msgs[: max(0, up_to_index + 1)]
+        src_name = str(src.get("name") or "Session").strip()
+        fork_title = f"Fork: {src_name}"
+        if len(fork_title) > 40:
+            fork_title = fork_title[:37] + "..."
+        new_sess = self.create_session(name=fork_title, model_name=model_name or src.get("model_name", ""), workspace=workspace)
+        new_sess["messages"] = sliced
+        new_sess["updated_at"] = datetime.now().isoformat()
+        file_path = self.sessions_dir / f"{new_sess['id']}.json"
+        try:
+            with open(file_path, "w", encoding="utf-8") as f:
+                json.dump(new_sess, f, indent=2, ensure_ascii=False)
+        except Exception as e:
+            print(f"[WARN] Gagal menyimpan forked session: {e}")
+        return new_sess
+
+    def truncate_session(self, session_id: str, keep_count: int) -> dict | None:
+        """Memotong riwayat pesan session hingga keep_count pesan pertama (untuk edit/undo)."""
+        data = self.load_session(session_id)
+        if not data:
+            return None
+        msgs = list(data.get("messages") or [])
+        data["messages"] = msgs[: max(0, keep_count)]
+        data["updated_at"] = datetime.now().isoformat()
+        file_path = self.sessions_dir / f"{session_id}.json"
+        try:
+            with open(file_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+        except Exception as e:
+            print(f"[WARN] Gagal memotong session: {e}")
+        return data
+
     def switch_session(self, identifier: str, workspace: str | Path | None = None) -> tuple[bool, str, dict | None]:
         """
         Beralih ke session yang dituju.

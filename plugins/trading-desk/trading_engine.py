@@ -64,10 +64,42 @@ def _fetch_binance_klines(symbol: str, interval: str = "1d", limit: int = 120) -
     s = symbol.strip().upper()
     iv_map = {"5m": "5m", "15m": "15m", "1h": "1h", "4h": "4h", "1d": "1d", "1wk": "1w"}
     b_iv = iv_map.get(interval, "1d")
-    url = f"https://api.binance.com/api/v3/klines?symbol={urllib.parse.quote(s)}&interval={b_iv}&limit={limit}"
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=12) as resp:
-        raw = json.loads(resp.read().decode("utf-8"))
+
+    hosts = [
+        "https://data-api.binance.vision",
+        "https://api.binance.com",
+        "https://api1.binance.com",
+        "https://api2.binance.com",
+        "https://api3.binance.com",
+    ]
+    raw = None
+    active_host = hosts[0]
+    last_err: Optional[Exception] = None
+    for host in hosts:
+        url = f"{host}/api/v3/klines?symbol={urllib.parse.quote(s)}&interval={b_iv}&limit={limit}"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+                active_host = host
+                break
+        except Exception as exc:
+            last_err = exc
+            continue
+
+    if raw is None:
+        # Fallback to Yahoo Finance (e.g. BTCUSDT -> BTC-USD) when Binance is ISP/SSL blocked
+        base_coin = s[:-4] if s.endswith(("USDT", "USDC", "BUSD")) else s[:-3]
+        yf_sym = f"{base_coin}-USD" if base_coin else s
+        try:
+            yf_iv = "1h" if interval == "4h" else interval
+            yf_rng = "1mo" if yf_iv in ("5m", "15m", "1h") else "6mo"
+            res = _fetch_yahoo_chart(yf_sym, interval=yf_iv, range_str=yf_rng)
+            res["symbol"] = s
+            res["source"] = f"Yahoo Finance ({yf_sym} fallback)"
+            return res
+        except Exception:
+            raise RuntimeError(f"Binance & fallback unavailable ({last_err})")
 
     candles = []
     for row in raw:
@@ -83,7 +115,7 @@ def _fetch_binance_klines(symbol: str, interval: str = "1d", limit: int = 120) -
 
     orderbook = {"bids": [], "asks": []}
     try:
-        ob_url = f"https://api.binance.com/api/v3/depth?symbol={urllib.parse.quote(s)}&limit=8"
+        ob_url = f"{active_host}/api/v3/depth?symbol={urllib.parse.quote(s)}&limit=8"
         ob_req = urllib.request.Request(ob_url, headers={"User-Agent": USER_AGENT})
         with urllib.request.urlopen(ob_req, timeout=6) as ob_resp:
             ob_raw = json.loads(ob_resp.read().decode("utf-8"))
@@ -93,6 +125,62 @@ def _fetch_binance_klines(symbol: str, interval: str = "1d", limit: int = 120) -
         pass
 
     return {"symbol": s, "source": "Binance Spot", "currency": "USDT", "candles": candles, "orderbook": orderbook}
+
+
+POPULAR_SYMBOLS = [
+    {"symbol": "BTCUSDT", "name": "Bitcoin / USDT", "market": "Crypto"},
+    {"symbol": "ETHUSDT", "name": "Ethereum / USDT", "market": "Crypto"},
+    {"symbol": "SOLUSDT", "name": "Solana / USDT", "market": "Crypto"},
+    {"symbol": "BNBUSDT", "name": "BNB / USDT", "market": "Crypto"},
+    {"symbol": "XRPUSDT", "name": "Ripple / USDT", "market": "Crypto"},
+    {"symbol": "BBCA.JK", "name": "Bank Central Asia Tbk", "market": "IDX"},
+    {"symbol": "BBRI.JK", "name": "Bank Rakyat Indonesia Tbk", "market": "IDX"},
+    {"symbol": "BMRI.JK", "name": "Bank Mandiri Tbk", "market": "IDX"},
+    {"symbol": "TLKM.JK", "name": "Telkom Indonesia Tbk", "market": "IDX"},
+    {"symbol": "ASII.JK", "name": "Astra International Tbk", "market": "IDX"},
+    {"symbol": "GOTO.JK", "name": "GoTo Gojek Tokopedia Tbk", "market": "IDX"},
+    {"symbol": "ANTM.JK", "name": "Aneka Tambang Tbk", "market": "IDX"},
+    {"symbol": "AMMN.JK", "name": "Amman Mineral Internasional", "market": "IDX"},
+    {"symbol": "BREN.JK", "name": "Barito Renewables Energy", "market": "IDX"},
+    {"symbol": "AAPL", "name": "Apple Inc.", "market": "US"},
+    {"symbol": "NVDA", "name": "NVIDIA Corp.", "market": "US"},
+    {"symbol": "TSLA", "name": "Tesla Inc.", "market": "US"},
+    {"symbol": "MSFT", "name": "Microsoft Corp.", "market": "US"},
+    {"symbol": "GC=F", "name": "Gold Futures (XAU)", "market": "Commodity"},
+    {"symbol": "CL=F", "name": "Crude Oil WTI", "market": "Commodity"},
+    {"symbol": "USDIDR=X", "name": "USD / IDR", "market": "Forex"},
+    {"symbol": "EURUSD=X", "name": "EUR / USD", "market": "Forex"},
+]
+
+
+def search_symbols(query: str) -> List[Dict[str, str]]:
+    q = (query or "").strip().lower()
+    local_hits = [
+        item for item in POPULAR_SYMBOLS
+        if not q or q in item["symbol"].lower() or q in item["name"].lower() or q in item["market"].lower()
+    ]
+    if not q or len(q) < 2:
+        return local_hits[:12]
+
+    seen = {x["symbol"].upper() for x in local_hits}
+    try:
+        url = f"https://query2.finance.yahoo.com/v1/finance/search?q={urllib.parse.quote(query)}&quotesCount=8&newsCount=0"
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        for qt in data.get("quotes") or []:
+            sym = str(qt.get("symbol") or "").upper()
+            if not sym or sym in seen:
+                continue
+            seen.add(sym)
+            local_hits.append({
+                "symbol": sym,
+                "name": str(qt.get("shortname") or qt.get("longname") or sym),
+                "market": str(qt.get("exchDisp") or qt.get("quoteType") or "Market"),
+            })
+    except Exception:
+        pass
+    return local_hits[:14]
 
 
 def _fetch_yahoo_chart(symbol: str, interval: str = "1d", range_str: str = "3mo") -> Dict[str, Any]:

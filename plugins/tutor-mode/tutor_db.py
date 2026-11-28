@@ -371,11 +371,31 @@ def _fallback_mindmap_from_text(title: str, content: str) -> Dict[str, Any]:
     return {"label": title[:40], "children": children}
 
 
+_LANG_NAMES = {
+    "en": "English",
+    "id": "Indonesian (Bahasa Indonesia)",
+    "cn": "Simplified Chinese (简体中文)",
+    "ja": "Japanese (日本語)",
+    "ko": "Korean (한국어)",
+    "es": "Spanish (Español)",
+    "fr": "French (Français)",
+    "de": "German (Deutsch)",
+    "ar": "Arabic (العربية)",
+}
+
+
+def _lang_instruction(language: str = "en") -> str:
+    code = (language or "en").lower().strip()
+    name = _LANG_NAMES.get(code, "English")
+    return f"IMPORTANT: Write ALL generated text, labels, questions, options, explanations, and cards in {name}."
+
+
 def generate_mindmap_for_chapter(
     workspace_root: Path,
     chapter_id: int,
     llm_base_url: str,
     model_name: str = "local-model",
+    language: str = "en",
 ) -> Dict[str, Any]:
     ch = get_chapter_detail(workspace_root, chapter_id)
     if not ch:
@@ -385,7 +405,8 @@ def generate_mindmap_for_chapter(
     sys_p = (
         "You are a structured study assistant. Output ONLY valid JSON representing a hierarchical mindmap tree: "
         '{"label": "Main Topic", "children": [{"label": "Subtopic", "children": [{"label": "Detail"}]}]}. '
-        "Keep node labels concise (max 6 words). Create 3 to 5 main branches with 2 to 3 child nodes each."
+        "Keep node labels concise (max 6 words). Create 3 to 5 main branches with 2 to 3 child nodes each. "
+        + _lang_instruction(language)
     )
     usr_p = f"Chapter Title: {ch['title']}\n\nStudy Material:\n{excerpt}\n\nGenerate the JSON mindmap tree now."
 
@@ -421,6 +442,7 @@ def generate_quiz_for_chapter(
     llm_base_url: str,
     model_name: str = "local-model",
     count: int = 3,
+    language: str = "en",
 ) -> List[Dict[str, Any]]:
     ch = get_chapter_detail(workspace_root, chapter_id)
     if not ch:
@@ -429,7 +451,8 @@ def generate_quiz_for_chapter(
     excerpt = ch["content"][:4500]
     sys_p = (
         f"You are a strict tutor. Generate {count} multiple-choice quiz questions strictly grounded in the provided study text. "
-        'Output ONLY a JSON array: [{"question": "...", "options": ["A...", "B...", "C...", "D..."], "correct_index": 0, "explanation": "..."}].'
+        'Output ONLY a JSON array: [{"question": "...", "options": ["A...", "B...", "C...", "D..."], "correct_index": 0, "explanation": "..."}]. '
+        + _lang_instruction(language)
     )
     usr_p = f"Chapter: {ch['title']}\n\nText:\n{excerpt}"
 
@@ -506,6 +529,7 @@ def generate_flashcards_for_chapter(
     llm_base_url: str,
     model_name: str = "local-model",
     count: int = 5,
+    language: str = "en",
 ) -> List[Dict[str, Any]]:
     ch = get_chapter_detail(workspace_root, chapter_id)
     if not ch:
@@ -514,7 +538,8 @@ def generate_flashcards_for_chapter(
     excerpt = ch["content"][:4500]
     sys_p = (
         f"Extract {count} key study flashcards from the text. "
-        'Output ONLY a JSON array: [{"front": "Concept / Question", "back": "Concise accurate answer"}].'
+        'Output ONLY a JSON array: [{"front": "Concept / Question", "back": "Concise accurate answer"}]. '
+        + _lang_instruction(language)
     )
     usr_p = f"Chapter: {ch['title']}\n\nText:\n{excerpt}"
     raw = _call_local_llm(llm_base_url, model_name, sys_p, usr_p)

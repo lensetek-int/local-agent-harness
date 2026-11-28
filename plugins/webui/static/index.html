@@ -454,9 +454,16 @@
     .chip-btn:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 
     /* Message Cards (Codex / Antigravity Style) */
-    .msg-user {
+    .msg-user-wrap {
       align-self: flex-end;
       max-width: 88%;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 4px;
+    }
+    .msg-user {
+      width: 100%;
       background: var(--accent);
       color: #FFFFFF;
       padding: 10px 14px;
@@ -467,6 +474,53 @@
       white-space: pre-wrap;
       word-break: break-word;
     }
+    .msg-bubble-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      opacity: 0.78;
+      transition: opacity 0.15s;
+    }
+    .msg-user-wrap:hover .msg-bubble-actions,
+    .msg-assistant:hover .msg-bubble-actions { opacity: 1; }
+    .msg-act-btn {
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-secondary);
+      border-radius: 6px;
+      padding: 2px 7px;
+      font-size: 11px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      text-transform: none;
+      letter-spacing: 0;
+      font-weight: 500;
+    }
+    .msg-act-btn:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+    .md-content h1, .md-content h2, .md-content h3, .md-content h4 {
+      margin: 10px 0 4px;
+      font-weight: 700;
+      line-height: 1.35;
+      color: var(--text-primary);
+    }
+    .md-content h1 { font-size: 1.25em; }
+    .md-content h2 { font-size: 1.15em; }
+    .md-content h3 { font-size: 1.06em; }
+    .md-content h4 { font-size: 1.0em; }
+    .md-content blockquote {
+      margin: 6px 0;
+      padding: 4px 10px;
+      border-left: 3px solid var(--accent);
+      background: var(--bg-subtle);
+      border-radius: 0 6px 6px 0;
+      color: var(--text-secondary);
+    }
+    .md-content hr { border: none; border-top: 1px solid var(--border); margin: 10px 0; }
+    .md-content .md-li { padding-left: 14px; position: relative; margin: 2px 0; }
+    .md-content .md-li::before { content: "•"; position: absolute; left: 3px; color: var(--accent); font-weight: 700; }
+    .md-content .md-oli { padding-left: 4px; margin: 2px 0; }
 
     .msg-assistant {
       background: var(--bg-surface);
@@ -1342,9 +1396,15 @@
                 <div class="setting-sub">Preferred language for agent responses and slash command guides.</div>
               </div>
               <select class="select-pill" id="selLanguage">
-                <option value="en">English</option>
-                <option value="id">Indonesia</option>
-                <option value="cn">简体中文</option>
+                <option value="en">English (EN)</option>
+                <option value="id">Bahasa Indonesia (ID)</option>
+                <option value="cn">简体中文 (CN)</option>
+                <option value="ja">日本語 (JA)</option>
+                <option value="ko">한국어 (KO)</option>
+                <option value="es">Español (ES)</option>
+                <option value="fr">Français (FR)</option>
+                <option value="de">Deutsch (DE)</option>
+                <option value="ar">العربية (AR)</option>
               </select>
             </div>
           </div>
@@ -1477,9 +1537,32 @@
       const parts = String(text || '').split(/```([\w-]*)\n?([\s\S]*?)```/g);
       let html = '';
       for (let i = 0; i < parts.length; i += 3) {
-        let prose = escapeHtml(parts[i] || '');
+        let rawProse = parts[i] || '';
+        // Unescape backslash-escaped markdown characters (e.g. \###, \*, \_)
+        rawProse = rawProse.replace(/\\([#*_`~>\-])/g, '$1');
+        const lines = rawProse.split('\n');
+        const renderedLines = lines.map((ln) => {
+          const esc = escapeHtml(ln);
+          const hm = esc.match(/^(#{1,6})\s+(.+)$/);
+          if (hm) {
+            const lvl = Math.min(4, hm[1].length);
+            return `<h${lvl}>${hm[2]}</h${lvl}>`;
+          }
+          if (/^\s*---+\s*$/.test(esc)) return '<hr>';
+          const bq = esc.match(/^&gt;\s?(.*)$/);
+          if (bq) return `<blockquote>${bq[1]}</blockquote>`;
+          const ul = esc.match(/^\s*[-*•]\s+(.+)$/);
+          if (ul) return `<div class="md-li">${ul[1]}</div>`;
+          const ol = esc.match(/^\s*(\d+)\.\s+(.+)$/);
+          if (ol) return `<div class="md-oli"><strong>${ol[1]}.</strong> ${ol[2]}</div>`;
+          return esc;
+        });
+        let prose = renderedLines.join('\n');
         prose = prose.replace(/`([^`]+)`/g, '<code>$1</code>');
         prose = prose.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+        prose = prose.replace(/(^|[^\*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+        prose = prose.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+        prose = prose.replace(/(<\/h[1-4]>|<hr>|<\/blockquote>|<\/div>)\n/g, '$1');
         prose = prose.replace(/\n/g, '<br>');
         if (prose) html += `<div class="md-content">${prose}</div>`;
 
@@ -1965,9 +2048,9 @@
         return;
       }
       inner.innerHTML = '';
-      msgs.forEach((m) => {
-        if (m.role === 'user') appendUserMessage(m.content);
-        else if (m.role === 'assistant') appendAssistantMessage(m.content);
+      msgs.forEach((m, idx) => {
+        if (m.role === 'user') appendUserMessage(m.content, idx);
+        else if (m.role === 'assistant') appendAssistantMessage(m.content, idx);
       });
       scrollToBottom();
     }
@@ -1993,23 +2076,166 @@
       el.scrollTop = el.scrollHeight;
     }
 
-    function appendUserMessage(text) {
+    function appendUserMessage(text, msgIdx = null) {
       const wc = $('welcomeCard');
       if (wc) wc.remove();
+      const wrap = document.createElement('div');
+      wrap.className = 'msg-user-wrap';
+      if (msgIdx !== null) wrap.dataset.msgIdx = String(msgIdx);
+
       const div = document.createElement('div');
       div.className = 'msg-user';
       div.textContent = text;
-      $('messagesInner').appendChild(div);
+
+      const acts = document.createElement('div');
+      acts.className = 'msg-bubble-actions';
+
+      const btnEdit = document.createElement('button');
+      btnEdit.className = 'msg-act-btn';
+      btnEdit.type = 'button';
+      btnEdit.title = 'Edit & resend from here';
+      btnEdit.textContent = '✏️ Edit';
+      btnEdit.onclick = () => startEditUserMessage(wrap, div, text);
+
+      const btnUndo = document.createElement('button');
+      btnUndo.className = 'msg-act-btn';
+      btnUndo.type = 'button';
+      btnUndo.title = 'Undo back to before this message';
+      btnUndo.textContent = '↩ Undo';
+      btnUndo.onclick = () => undoToMessageIndex(wrap, text, false);
+
+      acts.appendChild(btnEdit);
+      acts.appendChild(btnUndo);
+      wrap.appendChild(div);
+      wrap.appendChild(acts);
+      $('messagesInner').appendChild(wrap);
       scrollToBottom();
     }
 
-    function appendAssistantMessage(content) {
+    function startEditUserMessage(wrap, bubbleDiv, origText) {
+      if (state.isBusy) return;
+      bubbleDiv.innerHTML = '';
+      const ta = document.createElement('textarea');
+      ta.className = 'text-input';
+      ta.style.cssText = 'width:100%;min-width:220px;min-height:60px;background:var(--bg-surface);color:var(--text-primary);font-size:13px;';
+      ta.value = origText;
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;gap:6px;justify-content:flex-end;margin-top:6px;';
+      const btnCancel = document.createElement('button');
+      btnCancel.className = 'btn';
+      btnCancel.type = 'button';
+      btnCancel.style.cssText = 'padding:3px 9px;font-size:11.5px;';
+      btnCancel.textContent = 'Cancel';
+      btnCancel.onclick = () => { bubbleDiv.textContent = origText; };
+      const btnSave = document.createElement('button');
+      btnSave.className = 'btn btn-primary';
+      btnSave.type = 'button';
+      btnSave.style.cssText = 'padding:3px 9px;font-size:11.5px;';
+      btnSave.textContent = 'Save & Resend';
+      btnSave.onclick = async () => {
+        const edited = ta.value.trim();
+        if (!edited) return;
+        await undoToMessageIndex(wrap, edited, true);
+      };
+      row.appendChild(btnCancel);
+      row.appendChild(btnSave);
+      bubbleDiv.appendChild(ta);
+      bubbleDiv.appendChild(row);
+      ta.focus();
+    }
+
+    async function undoToMessageIndex(wrap, promptText, autoResend) {
+      if (state.isBusy) return;
+      let idx = wrap.dataset.msgIdx !== undefined ? parseInt(wrap.dataset.msgIdx, 10) : -1;
+      if (Number.isNaN(idx) || idx < 0) {
+        const allBubbles = Array.from($('messagesInner').querySelectorAll('.msg-user-wrap, .msg-assistant'));
+        idx = allBubbles.indexOf(wrap);
+      }
+      if (idx < 0) idx = 0;
+      try {
+        const res = await fetch('/api/sessions/revert', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: state.activeSessionId, keep_count: idx })
+        });
+        const data = await res.json();
+        if (!data.ok) { showToast(data.error || 'Failed to revert'); return; }
+        renderMessages(data.messages || []);
+        $('promptInput').value = promptText || '';
+        $('promptInput').focus();
+        if (autoResend && promptText) {
+          sendPrompt();
+        } else {
+          showToast('Reverted to selected point');
+        }
+      } catch (err) {
+        showToast('Error reverting: ' + err.message);
+      }
+    }
+
+    function appendAssistantMessage(content, msgIdx = null) {
       const div = document.createElement('div');
       div.className = 'msg-assistant';
-      div.innerHTML = `
-        <div class="msg-role-header"><span>Lensetek Agent</span></div>
-        ${renderMarkdown(content)}
-      `;
+      if (msgIdx !== null) div.dataset.msgIdx = String(msgIdx);
+
+      const header = document.createElement('div');
+      header.className = 'msg-role-header';
+      const titleSpan = document.createElement('span');
+      titleSpan.textContent = 'Lensetek Agent';
+
+      const acts = document.createElement('div');
+      acts.className = 'msg-bubble-actions';
+
+      const btnCopy = document.createElement('button');
+      btnCopy.className = 'msg-act-btn';
+      btnCopy.type = 'button';
+      btnCopy.textContent = '📋 Copy';
+      btnCopy.onclick = () => {
+        navigator.clipboard.writeText(String(content || '')).then(() => showToast('Response copied'));
+      };
+
+      const btnFork = document.createElement('button');
+      btnFork.className = 'msg-act-btn';
+      btnFork.type = 'button';
+      btnFork.title = 'Fork conversation from this response into a new session';
+      btnFork.textContent = '⑂ Fork';
+      btnFork.onclick = async () => {
+        let idx = div.dataset.msgIdx !== undefined ? parseInt(div.dataset.msgIdx, 10) : -1;
+        if (Number.isNaN(idx) || idx < 0) {
+          const allBubbles = Array.from($('messagesInner').querySelectorAll('.msg-user-wrap, .msg-assistant'));
+          idx = allBubbles.indexOf(div);
+        }
+        try {
+          const res = await fetch('/api/sessions/fork', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ session_id: state.activeSessionId, up_to_index: idx })
+          });
+          const data = await res.json();
+          if (data.ok && data.session) {
+            state.activeSessionId = data.session.id;
+            openChatTab(data.session.id, data.session.name || 'Forked Session');
+            renderMessages(data.session.messages || []);
+            loadState();
+            showToast('Forked to new session: ' + (data.session.name || 'Fork'));
+          } else {
+            showToast(data.error || 'Fork failed');
+          }
+        } catch (err) {
+          showToast('Fork error: ' + err.message);
+        }
+      };
+
+      acts.appendChild(btnCopy);
+      acts.appendChild(btnFork);
+      header.appendChild(titleSpan);
+      header.appendChild(acts);
+
+      const bodyDiv = document.createElement('div');
+      bodyDiv.innerHTML = renderMarkdown(content);
+
+      div.appendChild(header);
+      div.appendChild(bodyDiv);
       $('messagesInner').appendChild(div);
       scrollToBottom();
     }

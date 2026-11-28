@@ -120,7 +120,13 @@ USER_SETTINGS_FILE = CLI_DIR / "user_settings.json"
 SUPPORTED_LANGUAGES = {
     "en": "English",
     "id": "Bahasa Indonesia",
-    "cn": "简体中文 (Chinese)"
+    "cn": "简体中文 (Chinese)",
+    "ja": "日本語 (Japanese)",
+    "ko": "한국어 (Korean)",
+    "es": "Español (Spanish)",
+    "fr": "Français (French)",
+    "de": "Deutsch (German)",
+    "ar": "العربية (Arabic)"
 }
 
 MCP_PRESETS = {

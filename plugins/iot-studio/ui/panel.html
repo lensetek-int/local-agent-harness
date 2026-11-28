@@ -86,6 +86,7 @@
         <div style="display:flex;gap:6px;">
           <button class="btn btn-primary" id="tCompile" style="padding:3px 9px;font-size:11px;">Compiler Output</button>
           <button class="btn" id="tSerial" style="padding:3px 9px;font-size:11px;">Serial Monitor</button>
+          <button class="btn" id="tAiChat" style="padding:3px 9px;font-size:11px;">🤖 AI Chat</button>
         </div>
         <div id="serialCtrl" style="display:none;gap:6px;align-items:center;">
           <button class="btn btn-success" id="btnSerialToggle" style="padding:3px 9px;font-size:11px;">Connect</button>
@@ -95,6 +96,15 @@
       </div>
       <div class="term-out" id="compileOut">Ready.</div>
       <div class="term-out" id="serialOut" style="display:none;">Serial monitor disconnected.</div>
+      <div id="aiChatPane" style="display:none;flex:1;flex-direction:column;min-height:0;font-family:inherit;">
+        <div id="iotAiMessages" style="flex:1;overflow-y:auto;padding:8px 12px;display:flex;flex-direction:column;gap:6px;font-size:12px;">
+          <div style="color:var(--muted);">Ask AI to generate ESP32/Arduino code, debug compiler errors, or fix pin conflicts.</div>
+        </div>
+        <div style="display:flex;gap:6px;padding:6px 10px;border-top:1px solid var(--border);background:var(--subtle);align-items:center;">
+          <input type="text" class="input" id="txtIotAiPrompt" placeholder="e.g. Generate DHT22 + OLED sketch or debug compile error..." style="flex:1;" />
+          <button class="btn btn-primary" id="btnIotAiSend" style="padding:4px 10px;">Send</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -231,15 +241,20 @@
     $('btnCompile').onclick = () => runCli('compile');
     $('btnUpload').onclick = () => runCli('upload');
 
-    // Terminal tabs & Serial Monitor
-    $('tCompile').onclick = () => {
-      $('tCompile').className = 'btn btn-primary'; $('tSerial').className = 'btn';
-      $('compileOut').style.display = ''; $('serialOut').style.display = 'none'; $('serialCtrl').style.display = 'none';
-    };
-    $('tSerial').onclick = () => {
-      $('tSerial').className = 'btn btn-primary'; $('tCompile').className = 'btn';
-      $('serialOut').style.display = ''; $('compileOut').style.display = 'none'; $('serialCtrl').style.display = 'flex';
-    };
+    // Terminal tabs & Serial Monitor & AI Chat
+    function switchBottomTab(tab) {
+      $('tCompile').className = tab === 'compile' ? 'btn btn-primary' : 'btn';
+      $('tSerial').className = tab === 'serial' ? 'btn btn-primary' : 'btn';
+      $('tAiChat').className = tab === 'ai' ? 'btn btn-primary' : 'btn';
+      $('compileOut').style.display = tab === 'compile' ? '' : 'none';
+      $('serialOut').style.display = tab === 'serial' ? '' : 'none';
+      $('serialCtrl').style.display = tab === 'serial' ? 'flex' : 'none';
+      $('aiChatPane').style.display = tab === 'ai' ? 'flex' : 'none';
+      document.querySelector('.bottom-term').style.height = tab === 'ai' ? '260px' : '190px';
+    }
+    $('tCompile').onclick = () => switchBottomTab('compile');
+    $('tSerial').onclick = () => switchBottomTab('serial');
+    $('tAiChat').onclick = () => switchBottomTab('ai');
 
     async function pollSerial() {
       if (!serialConnected) return;
@@ -280,11 +295,68 @@
       $('txtSerialSend').value = '';
     };
 
+    const iotAiHistory = [];
+    async function sendIotAiPrompt(customPrompt) {
+      const inp = $('txtIotAiPrompt');
+      const prompt = (customPrompt || inp.value || '').trim();
+      if (!prompt) return;
+      if (!customPrompt) inp.value = '';
+      switchBottomTab('ai');
+      const box = $('iotAiMessages');
+      const uDiv = document.createElement('div');
+      uDiv.style.cssText = 'align-self:flex-end;background:var(--accent);color:#fff;padding:5px 9px;border-radius:8px;max-width:85%;white-space:pre-wrap;';
+      uDiv.textContent = prompt;
+      box.appendChild(uDiv);
+
+      const aDiv = document.createElement('div');
+      aDiv.style.cssText = 'align-self:flex-start;background:var(--subtle);border:1px solid var(--border);padding:6px 9px;border-radius:8px;max-width:95%;white-space:pre-wrap;';
+      aDiv.textContent = '⏳ Thinking...';
+      box.appendChild(aDiv);
+      box.scrollTop = box.scrollHeight;
+
+      try {
+        const r = await fetch(API + '/ai/chat', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({
+            prompt,
+            code: $('codeEditor').value,
+            board: $('selBoard').value,
+            compile_output: $('compileOut').textContent,
+            serial_output: $('serialOut').textContent,
+            history: iotAiHistory,
+          }),
+        });
+        const d = await r.json();
+        if (!d.ok) {
+          aDiv.textContent = 'Error: ' + (d.error || 'AI request failed');
+          return;
+        }
+        aDiv.textContent = d.reply || '';
+        iotAiHistory.push({ role: 'user', content: prompt }, { role: 'assistant', content: d.reply || '' });
+        if (d.code) {
+          const applyBtn = document.createElement('button');
+          applyBtn.className = 'btn btn-success';
+          applyBtn.style.cssText = 'display:block;margin-top:6px;padding:3px 9px;font-size:11px;';
+          applyBtn.textContent = '⚡ Apply Code to Editor';
+          applyBtn.onclick = () => {
+            $('codeEditor').value = d.code;
+            analyzeWiring();
+            notify('Code applied to editor');
+          };
+          aDiv.appendChild(applyBtn);
+        }
+      } catch (err) {
+        aDiv.textContent = 'Error: ' + err.message;
+      }
+      box.scrollTop = box.scrollHeight;
+    }
+
+    $('btnIotAiSend').onclick = () => sendIotAiPrompt();
+    $('txtIotAiPrompt').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendIotAiPrompt(); });
+
     $('btnAskIoTAI').onclick = () => {
-      window.parent.postMessage({
-        type: 'send_prompt',
-        prompt: `Review my ${$('selBoard').value} sketch and suggest wiring or code fixes:\n\`\`\`cpp\n${$('codeEditor').value}\n\`\`\``
-      }, '*');
+      sendIotAiPrompt(`Review my ${$('selBoard').value} sketch, debug any compiler/wiring issues, and provide fixed code if needed.`);
     };
 
     loadStatus();

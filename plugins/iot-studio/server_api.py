@@ -92,4 +92,66 @@ def handle_request(
             ok, msg = iot_engine.SERIAL_MGR.send(txt)
             return (200 if ok else 400), {"ok": ok, "message": msg}
 
+        if sub == "ai/chat":
+            import json
+            import re
+            import urllib.request
+
+            prompt = str(body.get("prompt", "")).strip()
+            code = str(body.get("code", ""))
+            board = str(body.get("board", "esp32"))
+            compile_out = str(body.get("compile_output", ""))[-1500:]
+            serial_out = str(body.get("serial_output", ""))[-1000:]
+            history = body.get("history") or []
+            if not prompt:
+                return 400, {"error": "Prompt is required"}
+
+            try:
+                if not state.server_mgr.is_healthy() and state.model_name:
+                    import config
+                    state.server_mgr.start(state.model_name, loras=config.get_active_loras())
+                base_url = f"http://127.0.0.1:{state.llama_port}"
+                model_name = Path(state.model_name).name if state.model_name else "local-model"
+                lang = str(getattr(state, "language", "en") or "en")
+                lang_map = {
+                    "id": "Indonesian (Bahasa Indonesia)", "cn": "Simplified Chinese",
+                    "ja": "Japanese", "ko": "Korean", "es": "Spanish",
+                    "fr": "French", "de": "German", "ar": "Arabic", "en": "English",
+                }
+                lang_name = lang_map.get(lang, "English")
+
+                sys_prompt = (
+                    f"You are an embedded IoT & microcontroller AI engineer (Arduino, ESP32, STM32, MicroPython). "
+                    f"Help the user generate firmware code, debug compiler/serial errors, and design pin wiring. "
+                    f"When providing full or updated sketch code, wrap it in a ```cpp ... ``` block. "
+                    f"Respond clearly in {lang_name}."
+                )
+                ctx_msg = (
+                    f"Target Board: {board}\n"
+                    f"Current Sketch:\n```cpp\n{code[:4000]}\n```\n"
+                    f"Recent Compiler Output:\n{compile_out}\n"
+                    f"Recent Serial Output:\n{serial_out}"
+                )
+                messages = [{"role": "system", "content": sys_prompt}, {"role": "user", "content": ctx_msg}]
+                for h in history[-6:]:
+                    if isinstance(h, dict) and h.get("role") in ("user", "assistant") and h.get("content"):
+                        messages.append({"role": h["role"], "content": str(h["content"])[:2000]})
+                messages.append({"role": "user", "content": prompt})
+
+                payload = {"model": model_name, "messages": messages, "temperature": 0.25, "max_tokens": 1600}
+                req = urllib.request.Request(
+                    f"{base_url}/v1/chat/completions",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=90) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    reply = data["choices"][0]["message"]["content"]
+                m = re.search(r"```(?:cpp|c\+\+|ino|arduino|python)?\s*([\s\S]*?)```", reply, re.IGNORECASE)
+                extracted_code = m.group(1).strip() if m else ""
+                return 200, {"ok": True, "reply": reply, "code": extracted_code}
+            except Exception as exc:
+                return 500, {"error": f"IoT AI error: {exc}"}
+
     return 404, {"error": f"Unknown endpoint: {method} {sub}"}

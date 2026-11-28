@@ -105,7 +105,8 @@ class LeanAgent:
         code = lang_code.lower().strip()
         if code in ("zh", "chinese"):
             code = "cn"
-        if code in SYSTEM_PROMPTS:
+        valid_langs = set(SYSTEM_PROMPTS.keys()) | {"ja", "ko", "es", "fr", "de", "ar"}
+        if code in valid_langs:
             self.language = code
             self.reset_session()
 
@@ -117,7 +118,22 @@ class LeanAgent:
             self.reset_session()
 
     def reset_session(self):
-        prompt_text = SYSTEM_PROMPTS.get(self.language, SYSTEM_PROMPTS["en"])
+        if self.language in SYSTEM_PROMPTS:
+            prompt_text = SYSTEM_PROMPTS[self.language]
+        else:
+            lang_labels = {
+                "ja": "Japanese (日本語)",
+                "ko": "Korean (한국어)",
+                "es": "Spanish (Español)",
+                "fr": "French (Français)",
+                "de": "German (Deutsch)",
+                "ar": "Arabic (العربية)",
+            }
+            target_name = lang_labels.get(self.language, self.language)
+            prompt_text = SYSTEM_PROMPTS["en"].replace(
+                "Always respond accurately, helpfully, and concisely in English.",
+                f"Always respond accurately, helpfully, and concisely in {target_name}."
+            )
 
         # Language-agnostic workspace grounding: inject active path + top-level snapshot
         ws_path = getattr(self.fs_tools, "workspace_root", ".")
@@ -216,15 +232,28 @@ class LeanAgent:
             tools.append(self.web_search_tool.get_openai_tool())
         if self.plugin_tools:
             for pt in self.plugin_tools:
-                schema = pt.get("schema") or {
-                    "type": "function",
-                    "function": {
-                        "name": pt.get("name"),
-                        "description": pt.get("description", ""),
-                        "parameters": pt.get("parameters", {"type": "object", "properties": {}})
+                if not isinstance(pt, dict):
+                    continue
+                if isinstance(pt.get("schema"), dict):
+                    schema = pt["schema"]
+                elif isinstance(pt.get("function"), dict):
+                    schema = {
+                        "type": pt.get("type", "function"),
+                        "function": pt["function"],
                     }
-                }
-                tools.append(schema)
+                else:
+                    schema = {
+                        "type": "function",
+                        "function": {
+                            "name": pt.get("name"),
+                            "description": pt.get("description", ""),
+                            "parameters": pt.get("parameters", {"type": "object", "properties": {}}),
+                        },
+                    }
+                fn_meta = schema.get("function") if isinstance(schema, dict) else None
+                t_name = fn_meta.get("name") if isinstance(fn_meta, dict) else None
+                if isinstance(t_name, str) and t_name.strip():
+                    tools.append(schema)
         return tools
 
     def _trim_history_if_needed(self):
@@ -364,8 +393,16 @@ class LeanAgent:
 
         # 5. Plugin Tools
         if self.plugin_tools:
+            import inspect
             for pt in self.plugin_tools:
-                if pt.get("name") == name:
+                if not isinstance(pt, dict):
+                    continue
+                pt_name = (
+                    pt.get("name")
+                    or (pt.get("function") or {}).get("name")
+                    or ((pt.get("schema") or {}).get("function") or {}).get("name")
+                )
+                if pt_name == name:
                     handler = pt.get("handler")
                     if callable(handler):
                         ctx = {
@@ -373,7 +410,18 @@ class LeanAgent:
                             "lang": self.language
                         }
                         try:
-                            return str(handler(args, ctx))
+                            sig = inspect.signature(handler)
+                            params = [
+                                p for p in sig.parameters.values()
+                                if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.VAR_POSITIONAL)
+                            ]
+                            has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+                            if has_varargs or len(params) >= 2:
+                                return str(handler(args, ctx))
+                            elif len(params) == 1:
+                                return str(handler(args))
+                            else:
+                                return str(handler())
                         except Exception as e:
                             return f"Error executing plugin tool '{name}': {e}"
 

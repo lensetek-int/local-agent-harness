@@ -13,6 +13,7 @@ _PLUGIN_DIR = Path(__file__).resolve().parent
 if str(_PLUGIN_DIR) not in sys.path:
     sys.path.insert(0, str(_PLUGIN_DIR))
 
+import excel_io
 import ledger_db
 
 _CTX: Dict[str, Any] = {}
@@ -49,6 +50,38 @@ def _tool_add_journal(args: Dict[str, Any]) -> str:
 
 def _tool_get_reports(_args: Dict[str, Any]) -> str:
     return json.dumps(ledger_db.get_financial_statements(_get_ws()), indent=2, ensure_ascii=False)
+
+
+def _tool_delete_journal(args: Dict[str, Any]) -> str:
+    eid = int(args.get("entry_id", 0) or 0)
+    ok = ledger_db.delete_journal_entry(_get_ws(), eid)
+    return json.dumps({"ok": ok, "deleted_entry_id": eid})
+
+
+def _tool_add_account(args: Dict[str, Any]) -> str:
+    try:
+        acc = ledger_db.add_account(
+            _get_ws(),
+            code=str(args.get("code", "")),
+            name=str(args.get("name", "")),
+            acc_type=str(args.get("type", "")),
+        )
+        return json.dumps({"ok": True, "account": acc}, indent=2, ensure_ascii=False)
+    except Exception as exc:
+        return f"Error adding account: {exc}"
+
+
+def _tool_export_excel(args: Dict[str, Any]) -> str:
+    ws = _get_ws()
+    out_rel = str(args.get("output_path", "accounting_export.xlsx")).strip() or "accounting_export.xlsx"
+    target = (ws / out_rel).resolve()
+    try:
+        target.relative_to(ws)
+    except ValueError:
+        return "Error: Access denied outside workspace."
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(excel_io.export_accounting_workbook(ws))
+    return f"Exported multi-sheet Excel workbook to {out_rel}"
 
 
 def register_tools() -> List[Dict[str, Any]]:
@@ -101,5 +134,48 @@ def register_tools() -> List[Dict[str, Any]]:
                 "parameters": {"type": "object", "properties": {}, "required": []},
             },
             "handler": _tool_get_reports,
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "accounting_delete_journal",
+                "description": "Delete a journal entry by entry_id from SQLite ledger.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"entry_id": {"type": "integer"}},
+                    "required": ["entry_id"],
+                },
+            },
+            "handler": _tool_delete_journal,
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "accounting_add_account",
+                "description": "Add a new account to Chart of Accounts (asset, liability, equity, revenue, expense).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "code": {"type": "string"},
+                        "name": {"type": "string"},
+                        "type": {"type": "string"},
+                    },
+                    "required": ["code", "name", "type"],
+                },
+            },
+            "handler": _tool_add_account,
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "accounting_export_excel",
+                "description": "Export all journals (separate sheets per journal type), Trial Balance, Income Statement, Balance Sheet, and CoA into one multi-sheet .xlsx file.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"output_path": {"type": "string", "description": "Relative .xlsx path (default: accounting_export.xlsx)"}},
+                    "required": [],
+                },
+            },
+            "handler": _tool_export_excel,
         },
     ]

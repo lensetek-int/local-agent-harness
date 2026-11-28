@@ -94,7 +94,8 @@ def handle_request(
             cid = int(body.get("chapter_id", 0) or 0)
             try:
                 base_url, model_name = _ensure_llm_ready(state)
-                mm = tutor_db.generate_mindmap_for_chapter(ws, cid, base_url, model_name)
+                lang = str(getattr(state, "language", "en") or "en")
+                mm = tutor_db.generate_mindmap_for_chapter(ws, cid, base_url, model_name, language=lang)
                 return 200, {"ok": True, "mindmap": mm}
             except Exception as exc:
                 return 500, {"error": str(exc)}
@@ -104,7 +105,8 @@ def handle_request(
             cnt = int(body.get("count", 3) or 3)
             try:
                 base_url, model_name = _ensure_llm_ready(state)
-                qs = tutor_db.generate_quiz_for_chapter(ws, cid, base_url, model_name, count=cnt)
+                lang = str(getattr(state, "language", "en") or "en")
+                qs = tutor_db.generate_quiz_for_chapter(ws, cid, base_url, model_name, count=cnt, language=lang)
                 return 200, {"ok": True, "quizzes": qs}
             except Exception as exc:
                 return 500, {"error": str(exc)}
@@ -123,7 +125,8 @@ def handle_request(
             cnt = int(body.get("count", 5) or 5)
             try:
                 base_url, model_name = _ensure_llm_ready(state)
-                cards = tutor_db.generate_flashcards_for_chapter(ws, cid, base_url, model_name, count=cnt)
+                lang = str(getattr(state, "language", "en") or "en")
+                cards = tutor_db.generate_flashcards_for_chapter(ws, cid, base_url, model_name, count=cnt, language=lang)
                 return 200, {"ok": True, "flashcards": cards}
             except Exception as exc:
                 return 500, {"error": str(exc)}

@@ -39,12 +39,23 @@
     th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); }
     th { font-size: 10.5px; text-transform: uppercase; color: var(--muted); }
     .num { text-align: right; font-family: ui-monospace, monospace; }
+    .sym-wrap { position: relative; display: inline-block; }
+    .sym-drop { position: absolute; top: 100%; left: 0; min-width: 240px; max-height: 240px; overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.14); z-index: 60; display: none; margin-top: 3px; }
+    .sym-drop.open { display: block; }
+    .sym-item { padding: 6px 10px; font-size: 12px; cursor: pointer; display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--border); }
+    .sym-item:hover { background: var(--accent-soft); }
+    .draw-bar { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; margin-bottom: 6px; }
+    .draw-btn { padding: 3px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 11px; cursor: pointer; }
+    .draw-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
   </style>
 </head>
 <body>
   <div class="toolbar">
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-      <input type="text" class="input" id="txtSymbol" value="BTCUSDT" placeholder="BTCUSDT, BBCA.JK, AAPL, GC=F" style="width:155px;font-weight:600;" />
+      <div class="sym-wrap">
+        <input type="text" class="input" id="txtSymbol" value="BTCUSDT" autocomplete="off" placeholder="Search BTCUSDT, BBCA.JK, AAPL..." style="width:170px;font-weight:600;" />
+        <div class="sym-drop" id="symbolDropdown"></div>
+      </div>
       <select id="selInterval">
         <option value="15m">15m</option>
         <option value="1h">1h</option>
@@ -70,10 +81,22 @@
   <div class="main-scroll">
     <div class="chart-card">
       <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--muted);margin-bottom:6px;flex-wrap:wrap;gap:6px;">
-        <span id="chartMeta">Candlestick + EMA(20) [Blue] + EMA(50) [Amber] + Bollinger(20,2)</span>
+        <span id="chartMeta">Candlestick + EMA(20) [Blue] + EMA(50) [Amber]</span>
         <span id="hoverOHLC"></span>
       </div>
-      <canvas id="candleCanvas" style="width:100%;height:300px;display:block;"></canvas>
+      <div class="draw-bar">
+        <button class="draw-btn active" data-tool="pan" title="Pan & Scroll">🖱️ Pan</button>
+        <button class="draw-btn" data-tool="line" title="Draw Trendline">📈 Line</button>
+        <button class="draw-btn" data-tool="fib" title="Fibonacci Retracement">📐 Fib</button>
+        <button class="draw-btn" data-tool="sr" title="Support / Resistance Line">➖ S/R</button>
+        <button class="draw-btn" data-tool="erase" title="Erase Drawing">🧹 Eraser</button>
+        <button class="draw-btn" id="btnClearDrawings" title="Clear All Drawings">🗑 Clear</button>
+        <span style="flex:1;"></span>
+        <button class="draw-btn" id="btnZoomIn" title="Zoom In">🔍+</button>
+        <button class="draw-btn" id="btnZoomOut" title="Zoom Out">🔍-</button>
+        <button class="draw-btn" id="btnZoomReset" title="Reset View">⟲ Reset</button>
+      </div>
+      <canvas id="candleCanvas" style="width:100%;height:320px;display:block;touch-action:none;cursor:crosshair;"></canvas>
     </div>
 
     <div class="card">
@@ -81,6 +104,7 @@
         <button class="tab-btn active" data-t="tech">📊 Technicals & Orderbook</button>
         <button class="tab-btn" data-t="journal">📒 Trade Journal (SQLite)</button>
         <button class="tab-btn" data-t="watch">⭐ Watchlist</button>
+        <button class="tab-btn" data-t="ai">🤖 AI Analyst</button>
       </div>
 
       <div id="p-tech">
@@ -110,6 +134,16 @@
       <div id="p-watch" style="display:none;">
         <div id="watchList" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
       </div>
+
+      <div id="p-ai" style="display:none;">
+        <div id="trAiMessages" style="max-height:240px;min-height:140px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:8px;margin-bottom:8px;font-size:12.5px;">
+          <div style="color:var(--muted);">Ask AI to analyze the active chart, suggest entry/SL/TP, or log/close trades in your SQLite journal.</div>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <input type="text" class="input" id="txtTrAiPrompt" placeholder="e.g. Analisa BTCUSDT atau catat BUY BTCUSDT entry 95000 qty 0.05..." style="flex:1;" />
+          <button class="btn btn-primary" id="btnTrAiSend">Send</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -126,7 +160,7 @@
     document.querySelectorAll('.tab-btn').forEach((b) => {
       b.onclick = () => {
         document.querySelectorAll('.tab-btn').forEach((x) => x.classList.toggle('active', x === b));
-        ['tech', 'journal', 'watch'].forEach((k) => { $('p-' + k).style.display = (k === b.dataset.t) ? 'block' : 'none'; });
+        ['tech', 'journal', 'watch', 'ai'].forEach((k) => { $('p-' + k).style.display = (k === b.dataset.t) ? 'block' : 'none'; });
       };
     });
 
@@ -165,28 +199,63 @@
       `;
     }
 
+    let chartVisibleCount = 70, chartEndOffset = 0, activeDrawTool = 'pan';
+    let chartDrawings = [], draftDraw = null, isPanning = false, panStartX = 0, panStartOffset = 0;
+
+    function getDrawKey() {
+      const sym = (lastMarket && lastMarket.symbol) || $('txtSymbol').value.trim().toUpperCase() || 'DEFAULT';
+      return `lensetek_chart_drawings_${sym}_${$('selInterval').value}`;
+    }
+    function loadDrawings() {
+      try { chartDrawings = JSON.parse(localStorage.getItem(getDrawKey()) || '[]') || []; } catch { chartDrawings = []; }
+    }
+    function saveDrawings() {
+      try { localStorage.setItem(getDrawKey(), JSON.stringify(chartDrawings)); } catch {}
+    }
+
+    document.querySelectorAll('.draw-btn[data-tool]').forEach((b) => {
+      b.onclick = () => {
+        activeDrawTool = b.dataset.tool;
+        document.querySelectorAll('.draw-btn[data-tool]').forEach((x) => x.classList.toggle('active', x === b));
+        $('candleCanvas').style.cursor = activeDrawTool === 'pan' ? 'grab' : 'crosshair';
+      };
+    });
+    $('btnClearDrawings').onclick = () => { chartDrawings = []; saveDrawings(); if (lastMarket) drawCandles(lastMarket); };
+    $('btnZoomIn').onclick = () => { chartVisibleCount = Math.max(15, Math.floor(chartVisibleCount * 0.75)); if (lastMarket) drawCandles(lastMarket); };
+    $('btnZoomOut').onclick = () => { const tot = (lastMarket && lastMarket.candles ? lastMarket.candles.length : 120); chartVisibleCount = Math.min(tot, Math.ceil(chartVisibleCount * 1.3)); if (lastMarket) drawCandles(lastMarket); };
+    $('btnZoomReset').onclick = () => { chartVisibleCount = 70; chartEndOffset = 0; if (lastMarket) drawCandles(lastMarket); };
+
     function drawCandles(m) {
       const canvas = $('candleCanvas');
       const dpr = window.devicePixelRatio || 1;
-      const w = canvas.clientWidth || 700, h = 300;
+      const w = canvas.clientWidth || 700, h = 320;
       canvas.width = w * dpr; canvas.height = h * dpr;
       const ctx = canvas.getContext('2d');
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, w, h);
 
-      const candles = (m.candles || []).slice(-80);
-      if (!candles.length) return;
-      const offset = (m.candles || []).length - candles.length;
-      const ema20 = (m.indicators.ema20 || []).slice(offset);
-      const ema50 = (m.indicators.ema50 || []).slice(offset);
+      const allCandles = m.candles || [];
+      if (!allCandles.length) return;
+      const visCount = Math.min(allCandles.length, Math.max(12, chartVisibleCount));
+      const maxEndOff = Math.max(0, allCandles.length - visCount);
+      chartEndOffset = Math.max(0, Math.min(maxEndOff, chartEndOffset));
+      const endIdx = allCandles.length - chartEndOffset;
+      const startIdx = Math.max(0, endIdx - visCount);
+      const candles = allCandles.slice(startIdx, endIdx);
+      const ema20 = (m.indicators.ema20 || []).slice(startIdx, endIdx);
+      const ema50 = (m.indicators.ema50 || []).slice(startIdx, endIdx);
 
       let minP = Infinity, maxP = -Infinity;
       candles.forEach((c) => { minP = Math.min(minP, c.low); maxP = Math.max(maxP, c.high); });
       const pad = (maxP - minP) * 0.08 || 1;
       minP -= pad; maxP += pad;
 
-      const chartH = h - 30, slotW = (w - 60) / candles.length;
+      const plotW = w - 62, chartH = h - 28;
+      const slotW = plotW / candles.length;
       const yOf = (p) => 12 + ((maxP - p) / (maxP - minP)) * (chartH - 12);
+      const pOf = (y) => maxP - ((y - 12) / (chartH - 12)) * (maxP - minP);
+      const xOfGlobalIdx = (gIdx) => (gIdx - startIdx) * slotW + slotW / 2;
+      const globalIdxOfX = (x) => startIdx + (x / plotW) * candles.length;
 
       // Grid & Price Axis
       ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--border');
@@ -195,8 +264,8 @@
       for (let i = 0; i <= 4; i++) {
         const p = minP + ((maxP - minP) * i) / 4;
         const y = yOf(p);
-        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w - 58, y); ctx.stroke();
-        ctx.fillText(p.toFixed(p > 100 ? 2 : 4), w - 54, y + 3);
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(plotW, y); ctx.stroke();
+        ctx.fillText(p.toFixed(p > 100 ? 2 : 4), plotW + 4, y + 3);
       }
 
       // Candlesticks
@@ -213,7 +282,7 @@
         ctx.fillRect(cx - Math.max(1.5, slotW * 0.32), top, Math.max(3, slotW * 0.64), bh);
       });
 
-      function drawLine(arr, color) {
+      function drawIndicatorLine(arr, color) {
         ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.beginPath();
         let started = false;
         arr.forEach((v, i) => {
@@ -223,14 +292,91 @@
         });
         ctx.stroke();
       }
-      drawLine(ema20, '#3B82F6');
-      drawLine(ema50, '#F59E0B');
+      drawIndicatorLine(ema20, '#3B82F6');
+      drawIndicatorLine(ema50, '#F59E0B');
 
-      canvas.onmousemove = (e) => {
+      // Render Saved Drawings + Draft
+      function renderDrawing(d) {
+        if (d.type === 'sr') {
+          const y = yOf(d.p1);
+          ctx.save(); ctx.strokeStyle = '#8B5CF6'; ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]);
+          ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(plotW, y); ctx.stroke();
+          ctx.fillStyle = '#8B5CF6'; ctx.font = '10px monospace';
+          ctx.fillText('S/R ' + d.p1.toFixed(d.p1 > 100 ? 2 : 4), 6, y - 4);
+          ctx.restore();
+        } else if (d.type === 'line') {
+          ctx.save(); ctx.strokeStyle = '#06B6D4'; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.moveTo(xOfGlobalIdx(d.i1), yOf(d.p1)); ctx.lineTo(xOfGlobalIdx(d.i2), yOf(d.p2)); ctx.stroke();
+          ctx.restore();
+        } else if (d.type === 'fib') {
+          const x1 = Math.min(xOfGlobalIdx(d.i1), xOfGlobalIdx(d.i2));
+          const x2 = Math.max(xOfGlobalIdx(d.i1), xOfGlobalIdx(d.i2), x1 + 60);
+          const levels = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
+          const cols = ['#94A3B8', '#3B82F6', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#94A3B8'];
+          ctx.save(); ctx.font = '10px monospace';
+          levels.forEach((lv, li) => {
+            const p = d.p1 + (d.p2 - d.p1) * lv;
+            const y = yOf(p);
+            ctx.strokeStyle = cols[li]; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+            ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y); ctx.stroke();
+            ctx.fillStyle = cols[li];
+            ctx.fillText(`${(lv * 100).toFixed(1)}% (${p.toFixed(p > 100 ? 2 : 4)})`, Math.max(4, x1 + 4), y - 3);
+          });
+          ctx.restore();
+        }
+      }
+      chartDrawings.forEach(renderDrawing);
+      if (draftDraw) renderDrawing(draftDraw);
+
+      // Interactive pointer handlers
+      canvas.onwheel = (e) => {
+        e.preventDefault();
+        if (e.deltaY < 0) chartVisibleCount = Math.max(15, Math.floor(chartVisibleCount * 0.88));
+        else chartVisibleCount = Math.min(allCandles.length, Math.ceil(chartVisibleCount * 1.14));
+        drawCandles(m);
+      };
+      canvas.onpointerdown = (e) => {
         const rect = canvas.getBoundingClientRect();
-        const idx = Math.floor(((e.clientX - rect.left) / (w - 60)) * candles.length);
+        const x = e.clientX - rect.left, y = e.clientY - rect.top;
+        const gIdx = globalIdxOfX(x), price = pOf(y);
+        if (activeDrawTool === 'pan') {
+          isPanning = true; panStartX = x; panStartOffset = chartEndOffset;
+        } else if (activeDrawTool === 'sr') {
+          chartDrawings.push({ type: 'sr', p1: price }); saveDrawings(); drawCandles(m);
+        } else if (activeDrawTool === 'line' || activeDrawTool === 'fib') {
+          draftDraw = { type: activeDrawTool, i1: gIdx, p1: price, i2: gIdx, p2: price };
+        } else if (activeDrawTool === 'erase') {
+          chartDrawings = chartDrawings.filter((d) => {
+            if (d.type === 'sr') return Math.abs(yOf(d.p1) - y) > 10;
+            if (d.type === 'line' || d.type === 'fib') {
+              const minY = Math.min(yOf(d.p1), yOf(d.p2)) - 10, maxY = Math.max(yOf(d.p1), yOf(d.p2)) + 10;
+              return !(y >= minY && y <= maxY);
+            }
+            return true;
+          });
+          saveDrawings(); drawCandles(m);
+        }
+      };
+      canvas.onpointermove = (e) => {
+        const rect = canvas.getBoundingClientRect();
+        const x = e.clientX - rect.left, y = e.clientY - rect.top;
+        const idx = Math.floor((x / plotW) * candles.length);
         const c = candles[idx];
         if (c) $('hoverOHLC').textContent = `${c.time} | O:${c.open} H:${c.high} L:${c.low} C:${c.close}`;
+        if (isPanning && activeDrawTool === 'pan') {
+          const dxSlots = Math.round((x - panStartX) / Math.max(3, slotW));
+          chartEndOffset = panStartOffset + dxSlots;
+          drawCandles(m);
+        } else if (draftDraw) {
+          draftDraw.i2 = globalIdxOfX(x); draftDraw.p2 = pOf(y);
+          drawCandles(m);
+        }
+      };
+      window.onpointerup = () => {
+        isPanning = false;
+        if (draftDraw) {
+          chartDrawings.push(draftDraw); draftDraw = null; saveDrawings(); drawCandles(m);
+        }
       };
     }
 
@@ -335,17 +481,89 @@
       loadJournalAndWatch();
     };
 
-    $('btnLoadChart').onclick = loadMarket;
-    $('txtSymbol').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadMarket(); });
+    $('btnLoadChart').onclick = () => { loadDrawings(); loadMarket(); };
+    $('txtSymbol').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { $('symbolDropdown').classList.remove('open'); loadDrawings(); loadMarket(); }
+    });
+
+    // Realtime Symbol Search Dropdown
+    let symTimer = null;
+    async function fetchSymbolDropdown(q) {
+      try {
+        const r = await fetch(`${API}/search?q=${encodeURIComponent(q || '')}`);
+        const d = await r.json();
+        const drop = $('symbolDropdown');
+        const list = d.results || [];
+        if (!list.length) { drop.classList.remove('open'); return; }
+        drop.innerHTML = '';
+        list.forEach((item) => {
+          const row = document.createElement('div');
+          row.className = 'sym-item';
+          row.innerHTML = `<div><strong>${esc(item.symbol)}</strong> <span style="color:var(--muted);">${esc(item.name)}</span></div><span style="font-size:10.5px;color:var(--accent);">${esc(item.market)}</span>`;
+          row.onclick = () => {
+            $('txtSymbol').value = item.symbol;
+            drop.classList.remove('open');
+            loadDrawings();
+            loadMarket();
+          };
+          drop.appendChild(row);
+        });
+        drop.classList.add('open');
+      } catch {}
+    }
+    $('txtSymbol').addEventListener('focus', () => fetchSymbolDropdown($('txtSymbol').value));
+    $('txtSymbol').addEventListener('input', () => {
+      clearTimeout(symTimer);
+      symTimer = setTimeout(() => fetchSymbolDropdown($('txtSymbol').value), 220);
+    });
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.sym-wrap')) $('symbolDropdown').classList.remove('open');
+    });
+
+    // Built-in AI Analyst Chat
+    const trAiHistory = [];
+    async function sendTrAiPrompt(customPrompt) {
+      const inp = $('txtTrAiPrompt');
+      const prompt = (customPrompt || inp.value || '').trim();
+      if (!prompt) return;
+      if (!customPrompt) inp.value = '';
+      document.querySelector('.tab-btn[data-t="ai"]').click();
+      const box = $('trAiMessages');
+      const uDiv = document.createElement('div');
+      uDiv.style.cssText = 'align-self:flex-end;background:var(--accent);color:#fff;padding:6px 10px;border-radius:8px;max-width:85%;white-space:pre-wrap;';
+      uDiv.textContent = prompt;
+      box.appendChild(uDiv);
+
+      const aDiv = document.createElement('div');
+      aDiv.style.cssText = 'align-self:flex-start;background:var(--surface);border:1px solid var(--border);padding:7px 10px;border-radius:8px;max-width:92%;white-space:pre-wrap;';
+      aDiv.textContent = '⏳ Analyzing...';
+      box.appendChild(aDiv);
+      box.scrollTop = box.scrollHeight;
+
+      try {
+        const r = await fetch(API + '/ai/chat', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ prompt, market: lastMarket || { symbol: $('txtSymbol').value }, history: trAiHistory }),
+        });
+        const d = await r.json();
+        if (!d.ok) { aDiv.textContent = 'Error: ' + (d.error || 'Failed'); return; }
+        aDiv.textContent = (d.reply || '') + (d.action_note ? `\n\n[${d.action_note}]` : '');
+        trAiHistory.push({ role: 'user', content: prompt }, { role: 'assistant', content: d.reply || '' });
+        if (d.mutated) loadJournalAndWatch();
+      } catch (err) {
+        aDiv.textContent = 'Error: ' + err.message;
+      }
+      box.scrollTop = box.scrollHeight;
+    }
+    $('btnTrAiSend').onclick = () => sendTrAiPrompt();
+    $('txtTrAiPrompt').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendTrAiPrompt(); });
 
     $('btnAskTradingAI').onclick = () => {
-      const summary = lastMarket ? { symbol: lastMarket.symbol, price: lastMarket.indicators.last_price, ema20: lastMarket.indicators.last_ema20, ema50: lastMarket.indicators.last_ema50, rsi14: lastMarket.indicators.last_rsi14, macd: lastMarket.indicators.last_macd, support: lastMarket.indicators.support_20, resistance: lastMarket.indicators.resistance_20, signal: lastMarket.indicators.trend_signal } : { symbol: $('txtSymbol').value };
-      window.parent.postMessage({
-        type: 'send_prompt',
-        prompt: `Analyze this real-time market setup and suggest key risk/reward levels:\n${JSON.stringify(summary, null, 2)}`
-      }, '*');
+      sendTrAiPrompt(`Analyze the current ${$('txtSymbol').value} chart/indicators and suggest entry, stop-loss, and take-profit levels.`);
     };
 
+    loadDrawings();
     loadJournalAndWatch();
   </script>
 </body>

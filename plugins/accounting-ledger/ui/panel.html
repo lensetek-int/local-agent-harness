@@ -48,8 +48,14 @@
       <button class="tab-btn" data-t="ledger">📖 General Ledger</button>
       <button class="tab-btn" data-t="reports">📊 Financial Reports</button>
       <button class="tab-btn" data-t="coa">🗂 Chart of Accounts</button>
+      <button class="tab-btn" data-t="ai">🤖 AI Accountant</button>
     </div>
-    <button class="btn btn-primary" id="btnAskAI">🤖 Ask AI Accountant</button>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+      <button class="btn" id="btnExportXlsx" title="Export all journals & reports to 1 multi-sheet Excel file">📊 Export Excel</button>
+      <button class="btn" id="btnDownloadTpl" title="Download Excel Import Template">📥 Template</button>
+      <button class="btn" id="btnImportFile" title="Import Journals from .xlsx or .csv">📤 Import</button>
+      <input type="file" id="accImportInput" accept=".xlsx,.csv" style="display:none;" />
+    </div>
   </div>
 
   <!-- Journals Tab -->
@@ -157,6 +163,20 @@
         <thead><tr><th>Code</th><th>Name</th><th>Type</th><th>Normal</th></tr></thead>
         <tbody id="coaBody"></tbody>
       </table>
+    </div>
+  </div>
+
+  <!-- AI Accountant Tab -->
+  <div class="panel" id="p-ai">
+    <div class="card" style="display:flex;flex-direction:column;height:calc(100vh - 96px);min-height:320px;">
+      <div style="font-weight:700;font-size:13.5px;margin-bottom:8px;">🤖 AI Accountant (Auto-Post Journals, Edit/Delete, Reports & Excel/CSV)</div>
+      <div id="accAiMessages" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:8px;margin-bottom:8px;font-size:12.5px;">
+        <div style="color:var(--muted);">Contoh: "Catat penjualan tunai Rp 2.500.000 hari ini", "Hapus jurnal #3", atau "Analisa laba rugi saat ini".</div>
+      </div>
+      <div style="display:flex;gap:8px;">
+        <input type="text" class="input" id="txtAccAiPrompt" placeholder="Perintahkan AI untuk catat jurnal, hapus jurnal, atau analisa laporan..." style="flex:1;" />
+        <button class="btn btn-primary" id="btnAccAiSend">Send</button>
+      </div>
     </div>
   </div>
 
@@ -339,12 +359,95 @@
       loadAll();
     };
 
-    $('btnAskAI').onclick = () => {
-      window.parent.postMessage({
-        type: 'send_prompt',
-        prompt: `Analyze my current SQLite accounting financial statements and suggest any insights or closing checks:\n${JSON.stringify(lastReports || {}, null, 2)}`
-      }, '*');
+    function downloadBase64File(filename, b64) {
+      const bin = atob(b64);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      const blob = new Blob([arr], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = filename; a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    $('btnExportXlsx').onclick = async () => {
+      const r = await fetch(API + '/export/xlsx');
+      const d = await r.json();
+      if (d.ok && d.content_base64) {
+        downloadBase64File(d.filename || 'accounting_export.xlsx', d.content_base64);
+        notify('Exported multi-sheet Excel (.xlsx)');
+      } else notify(d.error || 'Export failed');
     };
+
+    $('btnDownloadTpl').onclick = async () => {
+      const r = await fetch(API + '/template/xlsx');
+      const d = await r.json();
+      if (d.ok && d.content_base64) {
+        downloadBase64File(d.filename || 'journal_import_template.xlsx', d.content_base64);
+        notify('Downloaded import template (.xlsx)');
+      } else notify(d.error || 'Template download failed');
+    };
+
+    $('btnImportFile').onclick = () => $('accImportInput').click();
+    $('accImportInput').onchange = async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      const b64 = btoa(bin);
+      const r = await fetch(API + '/import', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ filename: file.name, content_base64: b64 }),
+      });
+      const d = await r.json();
+      e.target.value = '';
+      if (d.ok) {
+        notify(`Imported ${d.imported_count} journal(s)` + (d.errors && d.errors.length ? ` (${d.errors.length} skipped)` : ''));
+        loadAll();
+      } else {
+        notify(d.error || 'Import failed');
+      }
+    };
+
+    const accAiHistory = [];
+    async function sendAccAiPrompt() {
+      const inp = $('txtAccAiPrompt');
+      const prompt = (inp.value || '').trim();
+      if (!prompt) return;
+      inp.value = '';
+      const box = $('accAiMessages');
+      const uDiv = document.createElement('div');
+      uDiv.style.cssText = 'align-self:flex-end;background:var(--accent);color:#fff;padding:7px 11px;border-radius:10px;max-width:85%;white-space:pre-wrap;';
+      uDiv.textContent = prompt;
+      box.appendChild(uDiv);
+
+      const aDiv = document.createElement('div');
+      aDiv.style.cssText = 'align-self:flex-start;background:var(--subtle);border:1px solid var(--border);padding:8px 11px;border-radius:10px;max-width:92%;white-space:pre-wrap;';
+      aDiv.textContent = '⏳ Thinking...';
+      box.appendChild(aDiv);
+      box.scrollTop = box.scrollHeight;
+
+      try {
+        const r = await fetch(API + '/ai/chat', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ prompt, history: accAiHistory }),
+        });
+        const d = await r.json();
+        if (!d.ok) { aDiv.textContent = 'Error: ' + (d.error || 'Failed'); return; }
+        aDiv.textContent = (d.reply || '') + (d.action_note ? `\n\n[${d.action_note}]` : '');
+        accAiHistory.push({ role: 'user', content: prompt }, { role: 'assistant', content: d.reply || '' });
+        if (d.mutated) loadAll();
+      } catch (err) {
+        aDiv.textContent = 'Error: ' + err.message;
+      }
+      box.scrollTop = box.scrollHeight;
+    }
+    $('btnAccAiSend').onclick = sendAccAiPrompt;
+    $('txtAccAiPrompt').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendAccAiPrompt(); });
 
     loadAll();
   </script>

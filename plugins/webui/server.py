@@ -1132,14 +1132,24 @@ def make_handler(state: WebUIBackendState):
             # Suppress noisy HTTP request logging in CLI console
             return
 
+        def _safe_write(self, data: bytes) -> bool:
+            try:
+                self.wfile.write(data)
+                return True
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, OSError):
+                return False
+
         def _send_json(self, payload: Any, status: int = 200):
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self._safe_write(body)
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, OSError):
+                pass
 
         def _read_json_body(self) -> Dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0"))
@@ -1850,6 +1860,43 @@ def make_handler(state: WebUIBackendState):
                     return
 
                 self._send_json({"ok": True, "state": state.get_state_payload()})
+                return
+
+            if path == "/api/sessions/fork":
+                sid = str(body.get("session_id") or state.loaded_session_id or "").strip()
+                if not sid:
+                    active_s = state.session_mgr.get_active_session(workspace=str(state.workspace_root))
+                    sid = str(active_s.get("id") or "")
+                up_to = int(body.get("up_to_index", 0) or 0)
+                new_sess = state.session_mgr.fork_session(
+                    sid,
+                    up_to,
+                    workspace=str(state.workspace_root),
+                    model_name=state.model_name or "",
+                )
+                state.loaded_session_id = new_sess.get("id")
+                state.agent.load_session(new_sess)
+                self._send_json({"ok": True, "session": new_sess, "state": state.get_state_payload()})
+                return
+
+            if path == "/api/sessions/revert":
+                sid = str(body.get("session_id") or state.loaded_session_id or "").strip()
+                if not sid:
+                    active_s = state.session_mgr.get_active_session(workspace=str(state.workspace_root))
+                    sid = str(active_s.get("id") or "")
+                keep_count = int(body.get("keep_count", 0) or 0)
+                updated = state.session_mgr.truncate_session(sid, keep_count)
+                if not updated:
+                    self._send_json({"error": "Session not found"}, 404)
+                    return
+                state.loaded_session_id = sid
+                state.agent.load_session(updated)
+                self._send_json({
+                    "ok": True,
+                    "session": updated,
+                    "messages": updated.get("messages", []),
+                    "state": state.get_state_payload(),
+                })
                 return
 
             if path == "/api/shutdown":
