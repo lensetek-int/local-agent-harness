@@ -2214,9 +2214,15 @@
           const data = await res.json();
           if (data.ok && data.session) {
             state.activeSessionId = data.session.id;
-            openChatTab(data.session.id, data.session.name || 'Forked Session');
+            state.activePluginTabId = null;
+            if (!Array.isArray(state.openTabs)) state.openTabs = [];
+            if (!state.openTabs.includes(data.session.id)) {
+              state.openTabs.push(data.session.id);
+              saveOpenTabs();
+            }
             renderMessages(data.session.messages || []);
-            loadState();
+            syncActivePaneView();
+            await loadState();
             showToast('Forked to new session: ' + (data.session.name || 'Fork'));
           } else {
             showToast(data.error || 'Fork failed');

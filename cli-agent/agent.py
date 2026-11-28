@@ -52,6 +52,9 @@ PEDOMAN KERJA:
 6. 请始终用简体中文准确、清晰、简洁地进行回复。"""
 }
 
+SUPPORTED_AGENT_LANGS = set(SYSTEM_PROMPTS.keys()) | {"ja", "ko", "es", "fr", "de", "ar"}
+
+
 class LeanAgent:
     def __init__(self, base_url: str, fs_tools, mcp_manager, skills_manager=None, session_manager=None, ctx_size: int = 8192, model_name: str = None, language: str = "en", effort_level: str = "medium", plugin_tools: list[dict] = None):
         self.base_url = base_url.rstrip("/")
@@ -63,7 +66,10 @@ class LeanAgent:
         self.web_search_tool = WebSearchTool()
         self.ctx_size = ctx_size
         self.model_name = model_name
-        self.language = language if language in SYSTEM_PROMPTS else "en"
+        norm_lang = (language or "en").lower().strip()
+        if norm_lang in ("zh", "chinese"):
+            norm_lang = "cn"
+        self.language = norm_lang if norm_lang in SUPPORTED_AGENT_LANGS else "en"
         self.effort_level = effort_level.lower().strip() if effort_level in ("off", "low", "medium", "high") else "medium"
         self.messages = []
         self.last_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
@@ -552,7 +558,8 @@ class LeanAgent:
                     final_ans = self._format_content_with_effort(content)
                     if self.session_manager:
                         try:
-                            act_id = self.session_manager.get_active_session_id()
+                            ws_arg = str(self.fs_tools.workspace_root) if self.fs_tools else None
+                            act_id = self.session_manager.get_active_session_id(workspace=ws_arg)
                             self.session_manager.save_turn(act_id, user_text, final_ans, model_name=self.model_name or "")
                         except Exception:
                             pass
@@ -604,7 +611,8 @@ class LeanAgent:
             final_max = f"Completed: Maximum tool steps ({max_steps}) reached."
             if self.session_manager:
                 try:
-                    act_id = self.session_manager.get_active_session_id()
+                    ws_arg = str(self.fs_tools.workspace_root) if self.fs_tools else None
+                    act_id = self.session_manager.get_active_session_id(workspace=ws_arg)
                     self.session_manager.save_turn(act_id, user_text, final_max, model_name=self.model_name or "")
                 except Exception:
                     pass

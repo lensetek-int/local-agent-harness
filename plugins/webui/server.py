@@ -1173,7 +1173,7 @@ def make_handler(state: WebUIBackendState):
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(content)))
                 self.end_headers()
-                self.wfile.write(content)
+                self._safe_write(content)
                 return
 
             if path == "/api/state":
@@ -1237,7 +1237,7 @@ def make_handler(state: WebUIBackendState):
                 self.send_header("Content-Length", str(len(content)))
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
-                self.wfile.write(content)
+                self._safe_write(content)
                 return
 
             if path.startswith("/api/plugin/"):
@@ -1699,8 +1699,10 @@ def make_handler(state: WebUIBackendState):
                 ok, msg = app_version.perform_update()
                 self._send_json({"ok": ok, "message": msg})
                 if ok:
+                    server_ref = self.server
                     def _delayed_restart():
-                        time.sleep(0.8)
+                        import subprocess
+                        time.sleep(0.6)
                         try:
                             state.mcp_mgr.close_all()
                         except Exception:
@@ -1710,7 +1712,16 @@ def make_handler(state: WebUIBackendState):
                                 state.server_mgr.stop()
                         except Exception:
                             pass
-                        app_version.restart_application()
+                        try:
+                            server_ref.shutdown()
+                            server_ref.server_close()
+                        except Exception:
+                            pass
+                        try:
+                            subprocess.Popen([sys.executable] + sys.argv)
+                        except Exception:
+                            pass
+                        os._exit(0)
                     threading.Thread(target=_delayed_restart, daemon=True).start()
                 return
 
@@ -1915,6 +1926,12 @@ def make_handler(state: WebUIBackendState):
 class _LeanWebUIHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionAbortedError, ConnectionResetError)):
+            return
+        super().handle_error(request, client_address)
 
 
 _ACTIVE_SERVER: Optional[ThreadingHTTPServer] = None

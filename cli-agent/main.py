@@ -679,11 +679,22 @@ Examples / Contoh Penggunaan:
     skills_mgr = SkillManager(local_skills_dir=config.CLI_DIR / "skills", workspace_root=workspace_path, safety_mode=safety_mode)
     scheduler = TaskScheduler()
     session_mgr = SessionManager()
-    # Selalu mulai sesi baru saat startup kecuali pengguna memilih lanjut via /session
-    active_session_data = session_mgr.create_session(
+    # Selalu mulai pada sesi kosong (0 pesan) saat startup kecuali pengguna lanjut via /session;
+    # pakai ulang sesi kosong terakhir agar tidak menumpuk file JSON kosong di disk.
+    _ws_str = str(workspace_path)
+    _existing_sessions = session_mgr.list_sessions(workspace=_ws_str)
+    _empty_sess = None
+    for _s in _existing_sessions:
+        if int(_s.get("message_count", 0) or 0) == 0:
+            _loaded = session_mgr.load_session(_s["id"])
+            if _loaded and len(_loaded.get("messages") or []) == 0:
+                _empty_sess = _loaded
+                session_mgr.set_active_session_id(_loaded["id"], workspace=_ws_str)
+                break
+    active_session_data = _empty_sess or session_mgr.create_session(
         name="New Session",
         model_name=model_name or "",
-        workspace=str(workspace_path),
+        workspace=_ws_str,
     )
 
     plugin_ctx = {"workspace": str(workspace_path), "lang": active_language, "config": config}
@@ -716,12 +727,13 @@ Examples / Contoh Penggunaan:
             pass
 
     import atexit as _atexit
+    import signal as _signal
     _atexit.register(_force_cleanup_on_exit)
     for _sig_name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
-        _sig = getattr(signal, _sig_name, None)
+        _sig = getattr(_signal, _sig_name, None)
         if _sig is not None:
             try:
-                signal.signal(_sig, lambda *_a: (_force_cleanup_on_exit(), sys.exit(0)))
+                _signal.signal(_sig, lambda *_a: (_force_cleanup_on_exit(), sys.exit(0)))
             except Exception:
                 pass
     if sys.platform == "win32":
@@ -732,8 +744,9 @@ Examples / Contoh Penggunaan:
                 if ctrl_type in (2, 5, 6):  # CTRL_CLOSE_EVENT, LOGOFF, SHUTDOWN
                     _force_cleanup_on_exit()
                 return False
-            _WIN_CTRL_CB = _HandlerRoutine(_win_ctrl_handler)
-            ctypes.windll.kernel32.SetConsoleCtrlHandler(_WIN_CTRL_CB, True)
+            global _WIN_CTRL_HANDLER_REF
+            _WIN_CTRL_HANDLER_REF = _HandlerRoutine(_win_ctrl_handler)
+            ctypes.windll.kernel32.SetConsoleCtrlHandler(_WIN_CTRL_HANDLER_REF, True)
         except Exception:
             pass
 
@@ -1238,9 +1251,13 @@ Examples / Contoh Penggunaan:
                         print(f"{C_CYAN}Starting autonomous /goal mode... (Press Ctrl+C to cancel){C_RESET}")
                         try:
                             res = agent.run_goal(arg, on_status=on_status, on_tool=on_tool)
+                            _stop_cli_spinner()
                             print(f"\n{C_BOLD}{res}{C_RESET}\n")
                         except KeyboardInterrupt:
+                            _stop_cli_spinner()
                             print(f"\n{C_YELLOW}⚠️  /goal mode cancelled by user.{C_RESET}\n")
+                        finally:
+                            _stop_cli_spinner()
                     continue
 
                 elif cmd == "/loop":
@@ -1251,13 +1268,18 @@ Examples / Contoh Penggunaan:
                         count_spec = loop_parts[0]
                         loop_task = loop_parts[1]
                         def on_iter(cur, total):
+                            _stop_cli_spinner()
                             t_str = f"/{total}" if total else ""
                             print(f"\n{C_BOLD}{C_CYAN}--- [LOOP ITERATION {cur}{t_str}] ---{C_RESET}")
                         try:
                             res = agent.run_loop(count_spec, loop_task, on_status=on_status, on_tool=on_tool, on_iteration=on_iter)
+                            _stop_cli_spinner()
                             print(f"\n{C_BOLD}{res}{C_RESET}\n")
                         except KeyboardInterrupt:
+                            _stop_cli_spinner()
                             print(f"\n{C_YELLOW}⚠️  /loop mode stopped by user.{C_RESET}\n")
+                        finally:
+                            _stop_cli_spinner()
                     continue
 
                 elif cmd == "/schedule":
@@ -1784,9 +1806,13 @@ Examples / Contoh Penggunaan:
                     )
                     try:
                         reply = agent.run_turn(combined_prompt, on_status=on_status, on_tool=on_tool)
+                        _stop_cli_spinner()
                         print(f"\n{C_BOLD}{reply}{C_RESET}\n")
                     except KeyboardInterrupt:
+                        _stop_cli_spinner()
                         print(f"\n{C_YELLOW}⚠️  Skill execution cancelled by user (Ctrl+C).{C_RESET}\n")
+                    finally:
+                        _stop_cli_spinner()
                     continue
                 else:
                     print(f"{C_YELLOW}Unknown command '{cmd}'. Type /help for assistance.{C_RESET}\n")

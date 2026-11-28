@@ -172,7 +172,12 @@
         const r = await fetch(`${API}/quote?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent($('selInterval').value)}&range=${encodeURIComponent($('selRange').value)}`);
         const d = await r.json();
         if (!d.ok) throw new Error(d.error || 'Failed to fetch market data');
+        const symChanged = !lastMarket || lastMarket.symbol !== d.market.symbol;
         lastMarket = d.market;
+        if (symChanged) {
+          chartEndOffset = 0;
+          loadDrawings();
+        }
         $('trSym').value = lastMarket.symbol;
         $('trEntry').value = lastMarket.indicators.last_price;
         renderTicker(lastMarket);
