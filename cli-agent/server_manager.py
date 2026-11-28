@@ -19,6 +19,60 @@ from config import (
     DEFAULT_KV_CACHE
 )
 
+_GLOBAL_WIN_JOB = None
+
+
+def attach_kill_on_close_job(proc) -> bool:
+    """Ikat proses anak ke Windows Job Object (KILL_ON_JOB_CLOSE) agar otomatis mati oleh kernel saat app di-force close."""
+    global _GLOBAL_WIN_JOB
+    if sys.platform != "win32" or not proc:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.windll.kernel32
+        if not _GLOBAL_WIN_JOB:
+            job = k32.CreateJobObjectW(None, None)
+            if not job:
+                return False
+
+            class JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+                _fields_ = [
+                    ("PerProcessUserTimeLimit", ctypes.c_int64),
+                    ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD),
+                ]
+
+            class IO_COUNTERS(ctypes.Structure):
+                _fields_ = [(n, ctypes.c_uint64) for n in ("ReadOperationCount", "WriteOperationCount", "OtherOperationCount", "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+            class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+                _fields_ = [
+                    ("BasicLimitInformation", JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                    ("IoInfo", IO_COUNTERS),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t),
+                ]
+
+            info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+            info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))
+            _GLOBAL_WIN_JOB = job
+
+        return bool(k32.AssignProcessToJobObject(_GLOBAL_WIN_JOB, int(proc._handle)))
+    except Exception:
+        return False
+
+
 class LlamaServerManager:
     def __init__(self, port: int = DEFAULT_PORT, ctx_size: int = DEFAULT_CTX, threads: int = DEFAULT_THREADS):
         self.port = port
@@ -30,6 +84,9 @@ class LlamaServerManager:
         self.base_url = f"http://127.0.0.1:{self.port}"
         self_ref = weakref.ref(self)
         atexit.register(lambda: self_ref() and self_ref().stop())
+
+    def _attach_kill_on_close_job(self, proc):
+        return attach_kill_on_close_job(proc)
 
     def is_healthy(self) -> bool:
         """Memeriksa apakah llama-server sedang aktif dan merespons /health."""
@@ -105,6 +162,7 @@ class LlamaServerManager:
             stderr=subprocess.DEVNULL,
             creationflags=creationflags
         )
+        self._attach_kill_on_close_job(self.process)
         self.model_name = model_name
         self.active_loras = norm_loras
 

@@ -65,6 +65,12 @@ class MCPStdioClient:
         except Exception as e:
             raise RuntimeError(f"Gagal menjalankan server MCP '{self.name}' ({cmd_line}): {e}")
 
+        try:
+            from server_manager import attach_kill_on_close_job
+            attach_kill_on_close_job(self.process)
+        except Exception:
+            pass
+
         self._running = True
         self.reader_thread = threading.Thread(target=self._reader_loop, daemon=True)
         self.reader_thread.start()

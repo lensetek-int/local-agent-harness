@@ -679,7 +679,12 @@ Examples / Contoh Penggunaan:
     skills_mgr = SkillManager(local_skills_dir=config.CLI_DIR / "skills", workspace_root=workspace_path, safety_mode=safety_mode)
     scheduler = TaskScheduler()
     session_mgr = SessionManager()
-    active_session_data = session_mgr.get_active_session()
+    # Selalu mulai sesi baru saat startup kecuali pengguna memilih lanjut via /session
+    active_session_data = session_mgr.create_session(
+        name="New Session",
+        model_name=model_name or "",
+        workspace=str(workspace_path),
+    )
 
     plugin_ctx = {"workspace": str(workspace_path), "lang": active_language, "config": config}
     installed_plugin_tools = plugin_manager.load_installed_tools(plugin_ctx) if plugin_manager else []
@@ -699,13 +704,79 @@ Examples / Contoh Penggunaan:
     if active_session_data:
         agent.load_session(active_session_data)
 
-    def on_status(msg):
+    def _force_cleanup_on_exit(*_args):
+        try:
+            mcp_mgr.close_all()
+        except Exception:
+            pass
+        try:
+            if started_by_us and server_mgr:
+                server_mgr.stop()
+        except Exception:
+            pass
+
+    import atexit as _atexit
+    _atexit.register(_force_cleanup_on_exit)
+    for _sig_name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
+        _sig = getattr(signal, _sig_name, None)
+        if _sig is not None:
+            try:
+                signal.signal(_sig, lambda *_a: (_force_cleanup_on_exit(), sys.exit(0)))
+            except Exception:
+                pass
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            _HandlerRoutine = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_uint)
+            def _win_ctrl_handler(ctrl_type):
+                if ctrl_type in (2, 5, 6):  # CTRL_CLOSE_EVENT, LOGOFF, SHUTDOWN
+                    _force_cleanup_on_exit()
+                return False
+            _WIN_CTRL_CB = _HandlerRoutine(_win_ctrl_handler)
+            ctypes.windll.kernel32.SetConsoleCtrlHandler(_WIN_CTRL_CB, True)
+        except Exception:
+            pass
+
+    _spinner_stop = threading.Event()
+    _spinner_thread = None
+
+    def _stop_cli_spinner():
+        nonlocal _spinner_thread
+        _spinner_stop.set()
+        if _spinner_thread and _spinner_thread.is_alive():
+            _spinner_thread.join(timeout=0.4)
+        _spinner_thread = None
         if not target_prompt:
-            print(f"{C_DIM}⏳ {msg}{C_RESET}")
+            sys.stdout.write("\r" + " " * 78 + "\r")
+            sys.stdout.flush()
+
+    def on_status(msg):
+        nonlocal _spinner_thread
+        if target_prompt:
+            return
+        _stop_cli_spinner()
+        _spinner_stop.clear()
+        clean_msg = msg.replace("[Click Cancel to stop]", "[Ctrl+C to cancel]")
+        start_t = time.time()
+
+        def _spin():
+            frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+            idx = 0
+            while not _spinner_stop.is_set():
+                el = time.time() - start_t
+                line = f"\r{C_DIM}{frames[idx % len(frames)]} {clean_msg} ({el:.1f}s){C_RESET}   "
+                sys.stdout.write(line)
+                sys.stdout.flush()
+                idx += 1
+                _spinner_stop.wait(0.25)
+
+        _spinner_thread = threading.Thread(target=_spin, daemon=True)
+        _spinner_thread.start()
 
     def on_tool(t_name, t_args, t_result):
         if target_prompt:
             return
+        _stop_cli_spinner()
         if t_result is None:
             args_summary = str(t_args)[:80]
             print(f"{C_MAGENTA}⚙️  [TOOL CALL] {t_name}({args_summary}){C_RESET}")
@@ -1724,8 +1795,10 @@ Examples / Contoh Penggunaan:
             # Chat biasa
             try:
                 reply = agent.run_turn(user_input, on_status=on_status, on_tool=on_tool)
+                _stop_cli_spinner()
                 print(f"\n{C_BOLD}{reply}{C_RESET}\n")
             except KeyboardInterrupt:
+                _stop_cli_spinner()
                 print(f"\n{C_YELLOW}⚠️  Operation cancelled by user (Ctrl+C). Returned to prompt.{C_RESET}\n")
 
     except KeyboardInterrupt:
