@@ -100,16 +100,52 @@ def _init_schema(conn: sqlite3.Connection):
     conn.commit()
 
 
+def _rows_to_markdown_table(rows: List[List[str]]) -> str:
+    clean_rows = []
+    for r in rows:
+        cells = [re.sub(r"\s+", " ", str(c or "")).strip().replace("|", "\\|") for c in r]
+        if any(cells):
+            clean_rows.append(cells)
+    if not clean_rows:
+        return ""
+    col_cnt = max(len(r) for r in clean_rows)
+    norm = [r + [""] * (col_cnt - len(r)) for r in clean_rows]
+    header = "| " + " | ".join(norm[0]) + " |"
+    sep = "| " + " | ".join(["---"] * col_cnt) + " |"
+    body = ["| " + " | ".join(r) + " |" for r in norm[1:]]
+    return "\n".join([header, sep] + body)
+
+
 def _extract_docx_text(file_path: Path) -> str:
+    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
     with zipfile.ZipFile(file_path, "r") as zf:
         xml_bytes = zf.read("word/document.xml")
     root = ET.fromstring(xml_bytes)
-    paragraphs = []
-    for p in root.iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p"):
-        texts = [t.text for t in p.iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t") if t.text]
-        if texts:
-            paragraphs.append("".join(texts))
-    return "\n\n".join(paragraphs)
+    body = root.find(f"{ns}body")
+    blocks: List[str] = []
+    nodes = list(body) if body is not None else list(root)
+    for child in nodes:
+        if child.tag == f"{ns}p":
+            texts = [t.text for t in child.iter(f"{ns}t") if t.text]
+            ln = "".join(texts).strip()
+            if ln:
+                blocks.append(ln)
+        elif child.tag == f"{ns}tbl":
+            tbl_rows: List[List[str]] = []
+            for tr in child.findall(f"{ns}tr"):
+                row_cells = []
+                for tc in tr.findall(f"{ns}tc"):
+                    cell_txt = " ".join(
+                        "".join(t.text for t in p.iter(f"{ns}t") if t.text)
+                        for p in tc.findall(f"{ns}p")
+                    ).strip()
+                    row_cells.append(cell_txt)
+                if row_cells:
+                    tbl_rows.append(row_cells)
+            md_tbl = _rows_to_markdown_table(tbl_rows)
+            if md_tbl:
+                blocks.append(md_tbl)
+    return "\n\n".join(blocks)
 
 
 def _clean_pdf_text(txt: str) -> str:
@@ -127,10 +163,21 @@ def _clean_pdf_text(txt: str) -> str:
 def _extract_pdf_pages(file_path: Path) -> List[Tuple[int, str]]:
     pages: List[Tuple[int, str]] = []
     try:
-        import fitz  # PyMuPDF: far more accurate word spacing than pypdf plain mode
+        import fitz  # PyMuPDF: far more accurate word spacing + table detection
         doc = fitz.open(str(file_path))
         for idx, page in enumerate(doc, start=1):
             txt = _clean_pdf_text(page.get_text("text", sort=True) or "")
+            table_blocks: List[str] = []
+            try:
+                finder = page.find_tables()
+                for tb in getattr(finder, "tables", []) or []:
+                    md_tbl = _rows_to_markdown_table(tb.extract() or [])
+                    if md_tbl:
+                        table_blocks.append(md_tbl)
+            except Exception:
+                pass
+            if table_blocks:
+                txt = (txt + "\n\n[Extracted Tables]\n" + "\n\n".join(table_blocks)).strip()
             if txt:
                 pages.append((idx, txt))
         return pages

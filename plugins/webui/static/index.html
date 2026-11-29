@@ -521,6 +521,11 @@
     .md-content .md-li { padding-left: 14px; position: relative; margin: 2px 0; }
     .md-content .md-li::before { content: "•"; position: absolute; left: 3px; color: var(--accent); font-weight: 700; }
     .md-content .md-oli { padding-left: 4px; margin: 2px 0; }
+    .md-table-wrap { overflow-x: auto; margin: 8px 0; border: 1px solid var(--border); border-radius: 8px; }
+    .md-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    .md-table th, .md-table td { padding: 7px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+    .md-table th { background: var(--bg-subtle); font-weight: 600; font-size: 11.5px; }
+    .md-table tr:last-child td { border-bottom: none; }
 
     .msg-assistant {
       background: var(--bg-surface);
@@ -1541,22 +1546,41 @@
         // Unescape backslash-escaped markdown characters (e.g. \###, \*, \_)
         rawProse = rawProse.replace(/\\([#*_`~>\-])/g, '$1');
         const lines = rawProse.split('\n');
-        const renderedLines = lines.map((ln) => {
+        const renderedLines = [];
+        for (let li = 0; li < lines.length; li++) {
+          const ln = lines[li];
+          // Detect Markdown Table block: header row + separator row (| --- | --- |)
+          if (ln.trim().startsWith('|') && li + 1 < lines.length && /^\s*\|(?:\s*:?-{2,}:?\s*\|)+\s*$/.test(lines[li + 1])) {
+            const splitRow = (r) => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => escapeHtml(c.trim()));
+            const headers = splitRow(ln);
+            li += 2;
+            const bodyRows = [];
+            while (li < lines.length && lines[li].trim().startsWith('|')) {
+              bodyRows.push(splitRow(lines[li]));
+              li++;
+            }
+            li--;
+            const ths = headers.map((h) => `<th>${h}</th>`).join('');
+            const trs = bodyRows.map((r) => `<tr>${headers.map((_, ci) => `<td>${r[ci] || ''}</td>`).join('')}</tr>`).join('');
+            renderedLines.push(`<div class="md-table-wrap"><table class="md-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`);
+            continue;
+          }
           const esc = escapeHtml(ln);
           const hm = esc.match(/^(#{1,6})\s+(.+)$/);
           if (hm) {
             const lvl = Math.min(4, hm[1].length);
-            return `<h${lvl}>${hm[2]}</h${lvl}>`;
+            renderedLines.push(`<h${lvl}>${hm[2]}</h${lvl}>`);
+            continue;
           }
-          if (/^\s*---+\s*$/.test(esc)) return '<hr>';
+          if (/^\s*---+\s*$/.test(esc)) { renderedLines.push('<hr>'); continue; }
           const bq = esc.match(/^&gt;\s?(.*)$/);
-          if (bq) return `<blockquote>${bq[1]}</blockquote>`;
+          if (bq) { renderedLines.push(`<blockquote>${bq[1]}</blockquote>`); continue; }
           const ul = esc.match(/^\s*[-*•]\s+(.+)$/);
-          if (ul) return `<div class="md-li">${ul[1]}</div>`;
+          if (ul) { renderedLines.push(`<div class="md-li">${ul[1]}</div>`); continue; }
           const ol = esc.match(/^\s*(\d+)\.\s+(.+)$/);
-          if (ol) return `<div class="md-oli"><strong>${ol[1]}.</strong> ${ol[2]}</div>`;
-          return esc;
-        });
+          if (ol) { renderedLines.push(`<div class="md-oli"><strong>${ol[1]}.</strong> ${ol[2]}</div>`); continue; }
+          renderedLines.push(esc);
+        }
         let prose = renderedLines.join('\n');
         prose = prose.replace(/`([^`]+)`/g, '<code>$1</code>');
         prose = prose.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');

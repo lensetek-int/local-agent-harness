@@ -17,18 +17,19 @@ from pathlib import Path
 
 APP_VERSION = "0.4.0"
 APP_NAME = "Lensetek Local LLM Agent Harness"
-RELEASE_DATE = "2026-11-28"
+RELEASE_DATE = "2026-11-29"
 GITHUB_RAW_VERSION_URL = "https://raw.githubusercontent.com/lensetek-int/local-agent-harness/main/cli-agent/version.json"
 GITHUB_API_COMMIT_URL = "https://api.github.com/repos/lensetek-int/local-agent-harness/commits/main"
 GITHUB_ARCHIVE_ZIP_URL = "https://github.com/lensetek-int/local-agent-harness/archive/refs/heads/main.zip"
 
 CHANGELOG: dict[str, list[str]] = {
     "0.4.0": [
-        "WebUI Studio Overhaul: Compact 2-row header, multi-tab chat, Home multi-project launcher (+ native folder picker), TreeView (+ Open in Explorer), Settings side-tabs, & Plugins dropdown",
-        "Multi-LoRA Adapter Support: Register and stack single or multiple GGUF LoRA adapters with scale control on llama-server",
-        "True On-Demand Plugins: Lean core install (catalog-only) with GitHub on-demand download, ↻ Refresh catalog sync, uninstall/remove, Show in Explorer, and full-width plugin tabs",
-        "4 New On-Demand Plugins: Tutor Mode (+ Interactive SVG Mindmap), Double-Entry Accounting (SQLite), IoT Studio (pyserial + arduino-cli + SVG wiring), and Trading Desk (live OHLCV + SQLite journal)",
-        "Resilient HF Downloads & Model/Prompt Tools: Pause/Resume/Cancel HF downloads with duplicate-click guard, Open Model Folder in Explorer, and (+) prompt file upload to project folder"
+        "WebUI Studio Overhaul: 2-row responsive header, multi-tab chat (Copy, Fork, Edit, Undo & Markdown tables), Session 3-dot menu (Rename, Export JSON, Delete), Home multi-project launcher, & 9-language sync",
+        "Multi-LoRA & Search Online: Search & download GGUF base models + LoRA adapters together from Hugging Face (Pause/Resume/Cancel) and stack multiple LoRAs on llama-server",
+        "Tutor Mode Studio: PyMuPDF PDF/DOCX extraction with Markdown tables, Interactive SVG Mindmap, multi-set Quizzes, zoomable Flashcards (Explain More + follow-up questions), & Presentation Slides + themed PDF export",
+        "GLIII Accounting & Ledger: GLIII-style sidebar menus, SQLite double-entry journals, multi-sheet .xlsx Export & Import Template, plus AI Accountant with auto-balance & workspace file tools",
+        "IoT Studio & Trading Desk: 11 MCU boards with ESP32 SVG wiring & built-in AI Chat; Trading Desk with Binance/Yahoo SSL fallback, realtime symbol search, & moveable Trendlines/Fibonacci/S&R charts",
+        "CLI Reliability & Safety: Live thinking spinner, clean New Session startup, Windows Kernel Job Object force-close cleanup, and smart path recovery in read_file"
     ],
     "0.3.1": [
         "WebUI Cancel & Full Slash Commands: Real-time Cancel button (/api/cancel) plus /goal, /loop, /session, /mcp, /schedule, /ctx, /workspace, and /update in WebUI",
