@@ -72,23 +72,47 @@ def _parse_transactions_deterministic(prompt: str, today_str: str) -> list[Dict[
         clauses.extend(p.strip() for p in parts if p.strip())
 
     actions: list[Dict[str, Any]] = []
+    qty_price_re = re.compile(
+        r"(\d[\d.,]*)\s*(?:(pcs|buah|unit|kodi|lusin|box|dus|kg|gr|gram|liter|botol|pack|bungkus|item|ekor|biji|pasang|set|roll|meter|lembar|rim)\b\s*)?(?:@|x|×|\*|per|seharga|harga(?:\s+satuan)?)\s*(?:rp\.?\s*)?(\d[\d.,]*)\s*(rb|ribu|jt|juta|k|m)?\b",
+        re.IGNORECASE,
+    )
     amt_re = re.compile(r"(?:rp\.?\s*)?(\d[\d.,]*)\s*(rb|ribu|jt|juta|k|m)?\b", re.IGNORECASE)
     for cl in clauses:
-        matches = list(amt_re.finditer(cl))
-        if not matches:
-            continue
-        m = matches[-1]
-        try:
-            amt = _parse_amount(m.group(1), m.group(2) or "")
-        except Exception:
-            continue
+        qm = qty_price_re.search(cl)
+        amt = 0.0
+        qty_note = ""
+        if qm:
+            try:
+                qty = _parse_amount(qm.group(1))
+                unit_p = _parse_amount(qm.group(3), qm.group(4) or "")
+                amt = round(qty * unit_p, 2)
+                unit_lbl = f" {qm.group(2)}" if qm.group(2) else ""
+                qty_note = f" ({qm.group(1)}{unit_lbl} @ {unit_p:,.0f})"
+            except Exception:
+                amt = 0.0
+        if amt <= 0:
+            matches = list(amt_re.finditer(cl))
+            if not matches:
+                continue
+            m = matches[-1]
+            try:
+                amt = _parse_amount(m.group(1), m.group(2) or "")
+            except Exception:
+                continue
         if amt <= 0:
             continue
 
         cl_low = cl.lower()
         cash_acc = "1-102" if any(k in cl_low for k in ("bank", "transfer", "qris", "bca", "bri", "mandiri", "bni")) else "1-101"
         desc = re.sub(r"^\s*(?:ada|catat|tolong|mohon|input|buat)\s+", "", cl, flags=re.IGNORECASE).strip()
-        desc = re.sub(r"(?:rp\.?\s*)?\d[\d.,]*\s*(?:rb|ribu|jt|juta|k|m)?\s*$", "", desc, flags=re.IGNORECASE).strip(" :-")
+        if qm:
+            qm_desc = qty_price_re.search(desc)
+            if qm_desc:
+                desc = (desc[:qm_desc.start()] + desc[qm_desc.end():]).strip()
+            desc = re.sub(r"\b(?:sebanyak|sejumlah|senilai|seharga)\s*$", "", desc, flags=re.IGNORECASE).strip(" :-@x×*")
+            desc = (desc + qty_note).strip()
+        else:
+            desc = re.sub(r"(?:rp\.?\s*)?\d[\d.,]*\s*(?:rb|ribu|jt|juta|k|m)?\s*$", "", desc, flags=re.IGNORECASE).strip(" :-")
         if not desc:
             desc = cl[:60]
         desc = desc[0].upper() + desc[1:]
@@ -195,6 +219,45 @@ def _enforce_accounting_rules(act: Dict[str, Any], today_str: str) -> Dict[str, 
         })
     out["lines"] = raw_lines
     return out
+
+
+def _build_compact_financial_context(
+    all_journals: list[Dict[str, Any]],
+    reports: Dict[str, Any],
+    ws_files: list[str],
+) -> str:
+    """Build a token-efficient context with 100% SQLite-aggregated totals + 5 recent journals."""
+    inc = reports.get("income_statement") or {}
+    bs = reports.get("balance_sheet") or {}
+    tb_rows = (reports.get("trial_balance") or {}).get("rows") or []
+
+    non_zero_tb = [
+        f"{r.get('code')} {r.get('name')}: D={r.get('debit', 0):,.0f} C={r.get('credit', 0):,.0f}"
+        for r in tb_rows
+        if (r.get("debit") or 0) > 0 or (r.get("credit") or 0) > 0
+    ]
+    type_counts: Dict[str, int] = {}
+    for j in all_journals:
+        jt = str(j.get("journal_type", "general"))
+        type_counts[jt] = type_counts.get(jt, 0) + 1
+    counts_str = ", ".join(f"{k}:{v}" for k, v in sorted(type_counts.items())) or "none"
+
+    recent_lines = []
+    for j in all_journals[:5]:
+        lns = ", ".join(
+            f"{l.get('account_code')} {'D' if (l.get('debit') or 0) > 0 else 'C'}:{(l.get('debit') or l.get('credit') or 0):,.0f}"
+            for l in (j.get("lines") or [])
+        )
+        recent_lines.append(f"#{j.get('id')} [{j.get('journal_type')}] {j.get('entry_date')} {j.get('description')} | {lns}")
+
+    return (
+        f"Full Ledger Summary ({len(all_journals)} journals; types: {counts_str}):\n"
+        f"- Income Statement: Revenue={inc.get('total_revenue', 0):,.0f}, Expense={inc.get('total_expense', 0):,.0f}, NetIncome={inc.get('net_income', 0):,.0f}\n"
+        f"- Balance Sheet: Assets={bs.get('total_assets', 0):,.0f}, Liabilities={bs.get('total_liabilities', 0):,.0f}, Equity={bs.get('total_equity', 0):,.0f}\n"
+        f"- Trial Balance (non-zero): {' | '.join(non_zero_tb) if non_zero_tb else 'empty'}\n"
+        f"Last 5 Journals:\n" + ("\n".join(recent_lines) if recent_lines else "none") + "\n"
+        f"Workspace files: {', '.join(ws_files[:15])}"
+    )
 
 
 def handle_request(
@@ -395,7 +458,7 @@ def handle_request(
                 import time as _time
                 today_str = _time.strftime("%Y-%m-%d")
                 accounts = ledger_db.list_accounts(ws)
-                journals = ledger_db.list_journals(ws)[:25]
+                all_journals = ledger_db.list_journals(ws)
                 reports = ledger_db.get_financial_statements(ws)
                 coa_summary = ", ".join(f"{a['code']}:{a['name']}({a['type']})" for a in accounts)
                 ws_files = [
@@ -441,26 +504,22 @@ def handle_request(
                         f"{mode_note}\n"
                         f"Respond clearly in {lang_name}."
                     )
-                ctx_msg = (
-                    f"Workspace files: {', '.join(ws_files)}\n"
-                    f"Recent Journals ({len(journals)}): {json.dumps(journals[:10], ensure_ascii=False)}\n"
-                    f"Financial Summary: {json.dumps(reports, ensure_ascii=False)[:2500]}"
-                )
+                ctx_msg = _build_compact_financial_context(all_journals, reports, ws_files)
                 messages = [{"role": "system", "content": sys_prompt}, {"role": "user", "content": ctx_msg}]
-                for h in history[-6:]:
+                for h in history[-4:]:
                     if isinstance(h, dict) and h.get("role") in ("user", "assistant") and h.get("content"):
-                        messages.append({"role": h["role"], "content": str(h["content"])[:1800]})
+                        messages.append({"role": h["role"], "content": str(h["content"])[:500]})
                 messages.append({"role": "user", "content": prompt})
 
                 def _call_llm(msgs):
-                    payload = {"model": model_name, "messages": msgs, "temperature": 0.2, "max_tokens": 1600}
+                    payload = {"model": model_name, "messages": msgs, "temperature": 0.2, "max_tokens": 700}
                     req = urllib.request.Request(
                         f"{base_url}/v1/chat/completions",
                         data=json.dumps(payload).encode("utf-8"),
                         headers={"Content-Type": "application/json"},
                         method="POST",
                     )
-                    with urllib.request.urlopen(req, timeout=90) as resp:
+                    with urllib.request.urlopen(req, timeout=180) as resp:
                         d = json.loads(resp.read().decode("utf-8"))
                         return d["choices"][0]["message"]["content"]
 
@@ -518,7 +577,11 @@ def handle_request(
                                 ref_no=str(norm.get("ref_no", "")),
                             )
                             mutated = True
-                            notes.append(f"✓ Posted Journal #{entry.get('id')} [{norm['journal_type']}] ({norm['description']})")
+                            line_bd = " | ".join(
+                                f"{'Debit' if (l.get('debit') or 0) > 0 else 'Credit'} {l.get('account_code')}: {(l.get('debit') or l.get('credit') or 0):,.0f}"
+                                for l in norm["lines"]
+                            )
+                            notes.append(f"✓ Posted Journal #{entry.get('id')} [{norm['journal_type']}] ({norm['description']}) — {line_bd}")
                         elif aname == "edit_journal":
                             eid = int(act.get("entry_id", 0) or 0)
                             norm = _enforce_accounting_rules(act, today_str)
