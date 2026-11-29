@@ -28,6 +28,8 @@ def handle_request(
     if method == "GET":
         if sub in ("", "summary"):
             return 200, {
+                "company": ledger_db.get_active_company(ws),
+                "companies": ledger_db.list_companies(ws),
                 "accounts": ledger_db.list_accounts(ws),
                 "journals": ledger_db.list_journals(ws),
                 "reports": ledger_db.get_financial_statements(ws),
@@ -101,6 +103,75 @@ def handle_request(
             eid = int(body.get("entry_id", 0) or 0)
             ok = ledger_db.delete_journal_entry(ws, eid)
             return 200, {"ok": ok}
+
+        if sub == "journals/update":
+            try:
+                eid = int(body.get("entry_id", 0) or 0)
+                entry = ledger_db.update_journal_entry(
+                    ws,
+                    entry_id=eid,
+                    entry_date=str(body.get("entry_date", "")),
+                    description=str(body.get("description", "")),
+                    lines=body.get("lines", []),
+                    journal_type=str(body.get("journal_type", "general")),
+                    ref_no=str(body.get("ref_no", "")),
+                )
+                return 200, {"ok": True, "entry": entry}
+            except Exception as exc:
+                return 400, {"error": str(exc)}
+
+        if sub == "accounts/update":
+            try:
+                acc = ledger_db.update_account(
+                    ws,
+                    code=str(body.get("code", "")),
+                    name=str(body.get("name", "")),
+                    acc_type=str(body.get("type", "")),
+                )
+                return 200, {"ok": True, "account": acc}
+            except Exception as exc:
+                return 400, {"error": str(exc)}
+
+        if sub == "accounts/delete":
+            try:
+                ok = ledger_db.delete_account(ws, str(body.get("code", "")))
+                return 200, {"ok": ok}
+            except Exception as exc:
+                return 400, {"error": str(exc)}
+
+        if sub == "company/create":
+            try:
+                c = ledger_db.create_company(
+                    ws,
+                    name=str(body.get("name", "")),
+                    currency=str(body.get("currency", "IDR")),
+                    tax_rate=float(body.get("tax_rate", 11.0) or 0),
+                    tax_name=str(body.get("tax_name", "PPN")),
+                )
+                return 200, {"ok": True, "company": c}
+            except Exception as exc:
+                return 400, {"error": str(exc)}
+
+        if sub == "company/update":
+            try:
+                c = ledger_db.update_company(
+                    ws,
+                    company_id=str(body.get("id", "")),
+                    name=str(body.get("name", "")),
+                    currency=str(body.get("currency", "IDR")),
+                    tax_rate=float(body.get("tax_rate", 0) if body.get("tax_rate") is not None else 0),
+                    tax_name=str(body.get("tax_name", "PPN")),
+                )
+                return 200, {"ok": True, "company": c}
+            except Exception as exc:
+                return 400, {"error": str(exc)}
+
+        if sub == "company/switch":
+            try:
+                c = ledger_db.switch_company(ws, str(body.get("id", "")))
+                return 200, {"ok": True, "company": c}
+            except Exception as exc:
+                return 400, {"error": str(exc)}
 
         if sub == "import":
             fname = str(body.get("filename", "")).strip()
@@ -252,6 +323,24 @@ def handle_request(
                             )
                             mutated = True
                             notes.append(f"✓ Posted Journal #{entry.get('id')} ({desc_str})")
+                        elif aname == "edit_journal":
+                            eid = int(act.get("entry_id", 0) or 0)
+                            raw_lines = [dict(l) for l in (act.get("lines") or []) if isinstance(l, dict)]
+                            e_date = str(act.get("entry_date", "")).strip()
+                            if not re.match(r"^\d{4}-\d{2}-\d{2}$", e_date):
+                                e_date = today_str
+                            desc_str = str(act.get("description") or "").strip() or "AI Journal"
+                            entry = ledger_db.update_journal_entry(
+                                ws,
+                                entry_id=eid,
+                                entry_date=e_date,
+                                description=desc_str,
+                                lines=raw_lines,
+                                journal_type=str(act.get("journal_type", "general")),
+                                ref_no=str(act.get("ref_no", "")),
+                            )
+                            mutated = True
+                            notes.append(f"✓ Updated Journal #{entry.get('id')} ({desc_str})")
                         elif aname == "delete_journal":
                             ok = ledger_db.delete_journal_entry(ws, int(act.get("entry_id", 0) or 0))
                             mutated = mutated or ok

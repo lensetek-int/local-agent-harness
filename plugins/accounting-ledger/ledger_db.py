@@ -5,6 +5,8 @@ Strictly enforces Debit == Credit on every journal entry. Zero dummy transaction
 
 from __future__ import annotations
 
+import json
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -28,10 +30,122 @@ DEFAULT_COA = [
 ]
 
 
-def get_db_path(workspace_root: Path) -> Path:
+def _base_dir(workspace_root: Path) -> Path:
     d = Path(workspace_root).resolve() / ".lensetek-accounting"
     d.mkdir(parents=True, exist_ok=True)
-    return d / "ledger.db"
+    return d
+
+
+def _companies_meta_path(workspace_root: Path) -> Path:
+    return _base_dir(workspace_root) / "companies.json"
+
+
+def _load_companies_meta(workspace_root: Path) -> Dict[str, Any]:
+    mp = _companies_meta_path(workspace_root)
+    if mp.exists():
+        try:
+            data = json.loads(mp.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("companies"):
+                return data
+        except Exception:
+            pass
+    default_meta = {
+        "active_id": "default",
+        "companies": [
+            {
+                "id": "default",
+                "name": "Perusahaan Utama",
+                "currency": "IDR",
+                "tax_name": "PPN",
+                "tax_rate": 11.0,
+                "tax_account_code": "2-102",
+                "db_file": "ledger.db",
+            }
+        ],
+    }
+    mp.write_text(json.dumps(default_meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    return default_meta
+
+
+def _save_companies_meta(workspace_root: Path, meta: Dict[str, Any]):
+    _companies_meta_path(workspace_root).write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def list_companies(workspace_root: Path) -> List[Dict[str, Any]]:
+    return list(_load_companies_meta(workspace_root).get("companies") or [])
+
+
+def get_active_company(workspace_root: Path) -> Dict[str, Any]:
+    meta = _load_companies_meta(workspace_root)
+    aid = meta.get("active_id", "default")
+    for c in meta.get("companies") or []:
+        if c.get("id") == aid:
+            return dict(c)
+    return dict(meta["companies"][0])
+
+
+def create_company(workspace_root: Path, name: str, currency: str = "IDR", tax_rate: float = 11.0, tax_name: str = "PPN") -> Dict[str, Any]:
+    clean_name = name.strip()
+    if not clean_name:
+        raise ValueError("Company name is required.")
+    meta = _load_companies_meta(workspace_root)
+    slug = re.sub(r"[^a-z0-9]+", "_", clean_name.lower()).strip("_") or "company"
+    cid = f"{slug}_{int(time.time()) % 100000}"
+    comp = {
+        "id": cid,
+        "name": clean_name,
+        "currency": (currency or "IDR").strip().upper()[:6],
+        "tax_name": (tax_name or "PPN").strip()[:20],
+        "tax_rate": max(0.0, float(tax_rate or 0.0)),
+        "tax_account_code": "2-102",
+        "db_file": f"companies/{cid}.db",
+    }
+    meta["companies"].append(comp)
+    meta["active_id"] = cid
+    _save_companies_meta(workspace_root, meta)
+    # Initialize schema for new company DB immediately
+    conn = get_conn(workspace_root)
+    conn.close()
+    return comp
+
+
+def update_company(workspace_root: Path, company_id: str, name: str, currency: str, tax_rate: float, tax_name: str = "PPN") -> Dict[str, Any]:
+    meta = _load_companies_meta(workspace_root)
+    target = None
+    for c in meta.get("companies") or []:
+        if c.get("id") == company_id:
+            if name.strip():
+                c["name"] = name.strip()
+            if currency.strip():
+                c["currency"] = currency.strip().upper()[:6]
+            c["tax_rate"] = max(0.0, float(tax_rate if tax_rate is not None else c.get("tax_rate", 11.0)))
+            if tax_name.strip():
+                c["tax_name"] = tax_name.strip()[:20]
+            target = dict(c)
+            break
+    if not target:
+        raise ValueError("Company not found.")
+    _save_companies_meta(workspace_root, meta)
+    return target
+
+
+def switch_company(workspace_root: Path, company_id: str) -> Dict[str, Any]:
+    meta = _load_companies_meta(workspace_root)
+    for c in meta.get("companies") or []:
+        if c.get("id") == company_id:
+            meta["active_id"] = company_id
+            _save_companies_meta(workspace_root, meta)
+            return dict(c)
+    raise ValueError("Company not found.")
+
+
+def get_db_path(workspace_root: Path) -> Path:
+    base = _base_dir(workspace_root)
+    comp = get_active_company(workspace_root)
+    rel = comp.get("db_file") or "ledger.db"
+    p = (base / rel).resolve()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return p
 
 
 def get_conn(workspace_root: Path) -> sqlite3.Connection:
@@ -109,6 +223,42 @@ def add_account(workspace_root: Path, code: str, name: str, acc_type: str) -> Di
         )
         conn.commit()
         return {"code": clean_code, "name": clean_name, "type": t, "normal_balance": normal_bal}
+    finally:
+        conn.close()
+
+
+def update_account(workspace_root: Path, code: str, name: str, acc_type: str) -> Dict[str, Any]:
+    clean_code = code.strip()
+    clean_name = name.strip()
+    t = acc_type.strip().lower()
+    if not clean_code or not clean_name:
+        raise ValueError("Account code and name are required.")
+    if t not in ("asset", "liability", "equity", "revenue", "expense"):
+        raise ValueError("Invalid account type.")
+    normal_bal = "debit" if t in ("asset", "expense") else "credit"
+    conn = get_conn(workspace_root)
+    try:
+        cur = conn.execute(
+            "UPDATE accounts SET name = ?, type = ?, normal_balance = ? WHERE code = ?",
+            (clean_name, t, normal_bal, clean_code),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            raise ValueError(f"Account '{clean_code}' not found.")
+        return {"code": clean_code, "name": clean_name, "type": t, "normal_balance": normal_bal}
+    finally:
+        conn.close()
+
+
+def delete_account(workspace_root: Path, code: str) -> bool:
+    conn = get_conn(workspace_root)
+    try:
+        used = conn.execute("SELECT COUNT(*) FROM journal_lines WHERE account_code = ?", (code.strip(),)).fetchone()[0]
+        if used > 0:
+            raise ValueError("Cannot delete account that already has journal transactions.")
+        cur = conn.execute("DELETE FROM accounts WHERE code = ?", (code.strip(),))
+        conn.commit()
+        return cur.rowcount > 0
     finally:
         conn.close()
 
@@ -215,6 +365,68 @@ def delete_journal_entry(workspace_root: Path, entry_id: int) -> bool:
         cur = conn.execute("DELETE FROM journal_entries WHERE id = ?", (entry_id,))
         conn.commit()
         return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def update_journal_entry(
+    workspace_root: Path,
+    entry_id: int,
+    entry_date: str,
+    description: str,
+    lines: List[Dict[str, Any]],
+    journal_type: str = "general",
+    ref_no: str = "",
+) -> Dict[str, Any]:
+    if not description.strip():
+        raise ValueError("Description is required.")
+    if not lines or len(lines) < 2:
+        raise ValueError("A double-entry journal requires at least 2 lines.")
+
+    clean_lines = []
+    tot_d = 0.0
+    tot_c = 0.0
+    for ln in lines:
+        code = str(ln.get("account_code", "")).strip()
+        d = round(float(ln.get("debit", 0) or 0), 2)
+        c = round(float(ln.get("credit", 0) or 0), 2)
+        memo = str(ln.get("memo", "")).strip()
+        if not code:
+            raise ValueError("Each journal line must specify an account_code.")
+        if d < 0 or c < 0:
+            raise ValueError("Debit/Credit amounts cannot be negative.")
+        if d == 0 and c == 0:
+            continue
+        tot_d = round(tot_d + d, 2)
+        tot_c = round(tot_c + c, 2)
+        clean_lines.append((code, d, c, memo))
+
+    if len(clean_lines) < 2 or tot_d <= 0:
+        raise ValueError("Journal must have valid non-zero debit and credit lines.")
+    if abs(tot_d - tot_c) > 0.009:
+        raise ValueError(f"Unbalanced journal entry: Debit ({tot_d:,.2f}) != Credit ({tot_c:,.2f}).")
+
+    j_type = journal_type.strip().lower()
+    if j_type not in ("general", "sales", "purchase", "cash_in", "cash_out", "adjusting"):
+        j_type = "general"
+    e_date = entry_date.strip() or time.strftime("%Y-%m-%d")
+
+    conn = get_conn(workspace_root)
+    try:
+        cur = conn.execute(
+            "UPDATE journal_entries SET entry_date = ?, journal_type = ?, ref_no = ?, description = ? WHERE id = ?",
+            (e_date, j_type, ref_no.strip(), description.strip(), int(entry_id)),
+        )
+        if cur.rowcount == 0:
+            raise ValueError(f"Journal entry #{entry_id} not found.")
+        conn.execute("DELETE FROM journal_lines WHERE entry_id = ?", (int(entry_id),))
+        for code, d, c, memo in clean_lines:
+            conn.execute(
+                "INSERT INTO journal_lines (entry_id, account_code, debit, credit, memo) VALUES (?, ?, ?, ?, ?)",
+                (int(entry_id), code, d, c, memo),
+            )
+        conn.commit()
+        return {"id": int(entry_id), "entry_date": e_date, "journal_type": j_type, "total": tot_d}
     finally:
         conn.close()
 

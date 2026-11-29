@@ -52,9 +52,11 @@
 </head>
 <body>
   <div class="tabs">
-    <div style="display:flex;align-items:center;gap:8px;">
-      <strong style="font-size:13.5px;color:var(--accent);">GLIII Accounting</strong>
-      <span style="font-size:11px;color:var(--muted);">Double-Entry SQLite</span>
+    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+      <strong style="font-size:13.5px;color:var(--accent);">GLIII</strong>
+      <select id="selCompany" style="max-width:170px;font-weight:600;" title="Switch Company / Accounting Project"></select>
+      <button class="btn" id="btnNewCompany" style="padding:4px 8px;font-size:11px;" title="Create New Company Project">+ Project</button>
+      <span id="compBadge" style="font-size:11px;color:var(--muted);"></span>
     </div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
       <a href="https://huggingface.co/lensetek/asadeltek-indo-tax-3b" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--accent);text-decoration:none;font-weight:600;" title="Open on Hugging Face">✨ Rec: asadeltek-indo-tax-3b</a>
@@ -80,15 +82,16 @@
       <div class="gl3-nav-group">Buku Besar & Laporan</div>
       <button class="tab-btn" data-t="ledger">📖 Buku Besar (GL)</button>
       <button class="tab-btn" data-t="reports">📊 Neraca & Laba Rugi</button>
-      <div class="gl3-nav-group">Asisten AI</div>
+      <div class="gl3-nav-group">Asisten AI &amp; Pengaturan</div>
       <button class="tab-btn" data-t="ai">🤖 AI Accountant</button>
+      <button class="tab-btn" data-t="settings">⚙ Company &amp; Tax</button>
     </aside>
     <div class="gl3-main">
 
   <!-- Journals Tab -->
   <div class="panel active" id="p-journals">
     <div class="card">
-      <div style="font-weight:700;font-size:13.5px;margin-bottom:10px;">New Double-Entry Journal</div>
+      <div id="jFormTitle" style="font-weight:700;font-size:13.5px;margin-bottom:10px;">New Double-Entry Journal</div>
       <div class="grid-2" style="margin-bottom:10px;">
         <input type="date" class="input" id="jDate" />
         <select id="jType">
@@ -104,11 +107,15 @@
       </div>
       <div id="jLines" style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px;"></div>
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-        <div style="display:flex;gap:8px;align-items:center;">
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
           <button class="btn" id="btnAddLine">+ Add Line</button>
+          <button class="btn" id="btnApplyTax" title="Calculate & add tax line from Company Tax Rate">+ Apply Tax</button>
           <span class="pill bad" id="jBalStatus">Debit: 0 | Credit: 0</span>
         </div>
-        <button class="btn btn-primary" id="btnPostJournal">Post Journal Entry</button>
+        <div style="display:flex;gap:6px;">
+          <button class="btn" id="btnCancelEdit" style="display:none;">Cancel Edit</button>
+          <button class="btn btn-primary" id="btnPostJournal">Post Journal Entry</button>
+        </div>
       </div>
     </div>
 
@@ -187,9 +194,42 @@
     </div>
     <div class="card" style="overflow-x:auto;">
       <table>
-        <thead><tr><th>Code</th><th>Name</th><th>Type</th><th>Normal</th></tr></thead>
+        <thead><tr><th>Code</th><th>Name</th><th>Type</th><th>Normal</th><th>Actions</th></tr></thead>
         <tbody id="coaBody"></tbody>
       </table>
+    </div>
+  </div>
+
+  <!-- Company & Tax Settings Tab -->
+  <div class="panel" id="p-settings">
+    <div class="card">
+      <div style="font-weight:700;font-size:14px;margin-bottom:10px;">Company / Project &amp; Tax Settings</div>
+      <div class="grid-2" style="margin-bottom:12px;">
+        <div>
+          <label style="font-size:11.5px;color:var(--muted);display:block;margin-bottom:4px;">Company Name (Nama Perusahaan)</label>
+          <input type="text" class="input" id="setCompName" style="width:100%;" />
+        </div>
+        <div>
+          <label style="font-size:11.5px;color:var(--muted);display:block;margin-bottom:4px;">Currency (Mata Uang)</label>
+          <select id="setCompCurr" style="width:100%;">
+            <option value="IDR">IDR (Rupiah)</option>
+            <option value="USD">USD (US Dollar)</option>
+            <option value="SGD">SGD (Singapore Dollar)</option>
+            <option value="MYR">MYR (Ringgit)</option>
+            <option value="EUR">EUR (Euro)</option>
+            <option value="JPY">JPY (Yen)</option>
+          </select>
+        </div>
+        <div>
+          <label style="font-size:11.5px;color:var(--muted);display:block;margin-bottom:4px;">Tax Label (Nama Pajak)</label>
+          <input type="text" class="input" id="setTaxName" placeholder="PPN / VAT" style="width:100%;" />
+        </div>
+        <div>
+          <label style="font-size:11.5px;color:var(--muted);display:block;margin-bottom:4px;">Tax Rate % (Tarif Pajak)</label>
+          <input type="number" class="input" id="setTaxRate" min="0" max="100" step="0.1" style="width:100%;" />
+        </div>
+      </div>
+      <button class="btn btn-primary" id="btnSaveCompSettings">💾 Save Company &amp; Tax Settings</button>
     </div>
   </div>
 
@@ -214,11 +254,14 @@
     document.documentElement.setAttribute('data-theme', params.get('theme') || 'light');
     const $ = (id) => document.getElementById(id);
     const API = '/api/plugin/accounting-ledger';
-    let accountsCache = [], lastReports = null;
+    let accountsCache = [], lastReports = null, activeCompany = { id: 'default', name: 'Perusahaan Utama', currency: 'IDR', tax_name: 'PPN', tax_rate: 11 }, editingJournalId = null;
 
     function notify(msg) { window.parent.postMessage({ type: 'toast', message: msg }, '*'); }
     function esc(s) { return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
-    function fmt(n) { return Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+    function fmt(n) {
+      const curr = (activeCompany && activeCompany.currency) ? activeCompany.currency + ' ' : '';
+      return curr + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
 
     $('jDate').value = new Date().toISOString().slice(0, 10);
 
@@ -268,6 +311,58 @@
 
     $('btnAddLine').onclick = () => addJournalLine();
 
+    $('btnApplyTax').onclick = () => {
+      const rate = parseFloat((activeCompany && activeCompany.tax_rate) || 0);
+      if (rate <= 0) return notify('Tax rate is 0%. Adjust in Company & Tax settings.');
+      const rows = Array.from(document.querySelectorAll('#jLines > div'));
+      let baseAmt = 0;
+      let taxSide = 'credit';
+      rows.forEach((r) => {
+        const code = r.querySelector('.jl-acc').value;
+        const d = parseFloat(r.querySelector('.jl-d').value || 0);
+        const c = parseFloat(r.querySelector('.jl-c').value || 0);
+        if (code.startsWith('4-')) { baseAmt += c; taxSide = 'credit'; }
+        else if (code.startsWith('5-') || code.startsWith('1-2')) { baseAmt += d; taxSide = 'debit'; }
+      });
+      if (baseAmt <= 0) {
+        rows.forEach((r) => {
+          const d = parseFloat(r.querySelector('.jl-d').value || 0);
+          if (d > 0 && baseAmt === 0) baseAmt = d;
+        });
+      }
+      if (baseAmt <= 0) return notify('Enter a base amount first before applying tax.');
+      const taxAmt = +(baseAmt * (rate / 100)).toFixed(2);
+      const hasTaxAcc = accountsCache.some((a) => a.code === '2-102');
+      addJournalLine(hasTaxAcc ? '2-102' : (accountsCache[0]?.code || ''), taxSide === 'debit' ? taxAmt : '', taxSide === 'credit' ? taxAmt : '');
+      // Adjust cash/AR/AP line (first 1-1xx line) to include tax so entry stays balanced
+      const cashRow = rows.find((r) => r.querySelector('.jl-acc').value.startsWith('1-1'));
+      if (cashRow) {
+        if (taxSide === 'credit') {
+          const curD = parseFloat(cashRow.querySelector('.jl-d').value || 0);
+          cashRow.querySelector('.jl-d').value = +(curD + taxAmt).toFixed(2);
+        } else {
+          const curC = parseFloat(cashRow.querySelector('.jl-c').value || 0);
+          cashRow.querySelector('.jl-c').value = +(curC + taxAmt).toFixed(2);
+        }
+      }
+      updateBalPill();
+      notify(`Applied ${activeCompany.tax_name || 'Tax'} ${rate}% (${fmt(taxAmt)})`);
+    };
+
+    function resetJournalForm() {
+      editingJournalId = null;
+      $('jFormTitle').textContent = 'New Double-Entry Journal';
+      $('btnPostJournal').textContent = 'Post Journal Entry';
+      $('btnCancelEdit').style.display = 'none';
+      $('jDesc').value = ''; $('jRef').value = '';
+      $('jLines').innerHTML = '';
+      if (accountsCache.length >= 2) {
+        addJournalLine(accountsCache[0].code);
+        addJournalLine(accountsCache[1].code);
+      }
+    }
+    $('btnCancelEdit').onclick = resetJournalForm;
+
     $('btnPostJournal').onclick = async () => {
       const lines = [];
       document.querySelectorAll('#jLines > div').forEach((r) => {
@@ -277,29 +372,42 @@
           credit: parseFloat(r.querySelector('.jl-c').value || 0),
         });
       });
-      const r = await fetch(API + '/journals/add', {
+      const endpoint = editingJournalId ? '/journals/update' : '/journals/add';
+      const payload = {
+        entry_id: editingJournalId,
+        entry_date: $('jDate').value,
+        journal_type: $('jType').value,
+        ref_no: $('jRef').value,
+        description: $('jDesc').value,
+        lines,
+      };
+      const r = await fetch(API + endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          entry_date: $('jDate').value,
-          journal_type: $('jType').value,
-          ref_no: $('jRef').value,
-          description: $('jDesc').value,
-          lines,
-        }),
+        body: JSON.stringify(payload),
       });
       const d = await r.json();
-      if (!d.ok) return notify(d.error || 'Failed to post');
-      $('jDesc').value = ''; $('jRef').value = '';
-      $('jLines').innerHTML = '';
-      addJournalLine('1-101'); addJournalLine('4-101');
-      notify('Journal posted!');
+      if (!d.ok) return notify(d.error || 'Failed to save');
+      notify(editingJournalId ? `Journal #${editingJournalId} updated!` : 'Journal posted!');
+      resetJournalForm();
       loadAll();
     };
 
     async function loadAll() {
       const r = await fetch(API + '/summary');
       const d = await r.json();
+      if (d.company) {
+        activeCompany = d.company;
+        $('compBadge').textContent = `${activeCompany.currency} · ${activeCompany.tax_name || 'Tax'} ${activeCompany.tax_rate}%`;
+        $('btnApplyTax').textContent = `+ Apply ${activeCompany.tax_name || 'Tax'} (${activeCompany.tax_rate}%)`;
+        $('setCompName').value = activeCompany.name || '';
+        $('setCompCurr').value = activeCompany.currency || 'IDR';
+        $('setTaxName').value = activeCompany.tax_name || 'PPN';
+        $('setTaxRate').value = activeCompany.tax_rate ?? 11;
+      }
+      if (Array.isArray(d.companies)) {
+        $('selCompany').innerHTML = d.companies.map((c) => `<option value="${esc(c.id)}" ${c.id === activeCompany.id ? 'selected' : ''}>${esc(c.name)} (${esc(c.currency)})</option>`).join('');
+      }
       accountsCache = d.accounts || [];
       lastReports = d.reports;
 
@@ -313,11 +421,66 @@
       $('selLedgerAcc').innerHTML = accountsCache.map((a) => `<option value="${esc(a.code)}">${esc(a.code)} - ${esc(a.name)}</option>`).join('');
       if (prevLed) $('selLedgerAcc').value = prevLed;
 
-      $('coaBody').innerHTML = accountsCache.map((a) => `<tr><td><code>${esc(a.code)}</code></td><td>${esc(a.name)}</td><td>${esc(a.type)}</td><td>${esc(a.normal_balance)}</td></tr>`).join('');
+      $('coaBody').innerHTML = '';
+      accountsCache.forEach((a) => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td><code>${esc(a.code)}</code></td><td>${esc(a.name)}</td><td>${esc(a.type)}</td><td>${esc(a.normal_balance)}</td><td style="display:flex;gap:4px;"><button class="btn" data-act="edit" style="padding:2px 6px;font-size:11px;">Edit</button><button class="btn btn-danger" data-act="del" style="padding:2px 6px;font-size:11px;">✕</button></td>`;
+        tr.querySelector('[data-act="edit"]').onclick = async () => {
+          const nextName = prompt(`Edit account name for ${a.code}:`, a.name);
+          if (!nextName || !nextName.trim()) return;
+          const res = await fetch(API + '/accounts/update', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ code: a.code, name: nextName.trim(), type: a.type }) });
+          const jd = await res.json();
+          if (!jd.ok) return notify(jd.error || 'Failed');
+          notify('Account updated'); loadAll();
+        };
+        tr.querySelector('[data-act="del"]').onclick = async () => {
+          if (!confirm(`Delete account ${a.code} (${a.name})?`)) return;
+          const res = await fetch(API + '/accounts/delete', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ code: a.code }) });
+          const jd = await res.json();
+          if (!jd.ok) return notify(jd.error || 'Cannot delete');
+          notify('Account deleted'); loadAll();
+        };
+        $('coaBody').appendChild(tr);
+      });
 
       renderJournals(d.journals || []);
       renderReports(d.reports);
     }
+
+    $('selCompany').onchange = async () => {
+      await fetch(API + '/company/switch', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id: $('selCompany').value }) });
+      resetJournalForm();
+      loadAll();
+    };
+    $('btnNewCompany').onclick = async () => {
+      const name = prompt('New Company / Project Name:');
+      if (!name || !name.trim()) return;
+      const curr = (prompt('Currency code (IDR, USD, SGD, EUR):', 'IDR') || 'IDR').trim().toUpperCase();
+      const tax = parseFloat(prompt('Tax rate % (e.g. 11):', '11') || '11');
+      const r = await fetch(API + '/company/create', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name: name.trim(), currency: curr, tax_rate: tax }) });
+      const d = await r.json();
+      if (!d.ok) return notify(d.error || 'Failed');
+      notify('Created project: ' + d.company.name);
+      resetJournalForm();
+      loadAll();
+    };
+    $('btnSaveCompSettings').onclick = async () => {
+      const r = await fetch(API + '/company/update', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({
+          id: activeCompany.id,
+          name: $('setCompName').value,
+          currency: $('setCompCurr').value,
+          tax_name: $('setTaxName').value,
+          tax_rate: parseFloat($('setTaxRate').value || 0),
+        }),
+      });
+      const d = await r.json();
+      if (!d.ok) return notify(d.error || 'Failed to save');
+      notify('Company & tax settings saved!');
+      loadAll();
+    };
 
     function renderJournals(journals) {
       const ft = $('jFilterType').value;
@@ -328,17 +491,34 @@
       list.forEach((j) => {
         const div = document.createElement('div');
         div.style.cssText = 'border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:8px;font-size:12px;';
-        const linesHtml = (j.lines || []).map((l) => `<tr><td>${esc(l.account_code)} ${esc(l.account_name)}</td><td class="num">${l.debit ? fmt(l.debit) : ''}</td><td class="num">${l.credit ? fmt(l.credit) : ''}</td></tr>`).join('');
+        const linesHtml = (j.lines || []).map((l) => `<tr><td>${esc(l.account_code)} ${esc(l.account_name)}${l.memo ? ' <span style="color:var(--muted);">(' + esc(l.memo) + ')</span>' : ''}</td><td class="num">${l.debit ? fmt(l.debit) : ''}</td><td class="num">${l.credit ? fmt(l.credit) : ''}</td></tr>`).join('');
         div.innerHTML = `
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap;">
             <span><strong>#${j.id}</strong> [${esc(j.journal_type)}] ${esc(j.entry_date)} ${j.ref_no ? '· ' + esc(j.ref_no) : ''} — ${esc(j.description)}</span>
-            <button class="btn btn-danger" style="padding:2px 7px;font-size:11px;">Delete</button>
+            <div style="display:flex;gap:4px;">
+              <button class="btn" data-act="edit" style="padding:2px 7px;font-size:11px;">Edit</button>
+              <button class="btn btn-danger" data-act="del" style="padding:2px 7px;font-size:11px;">Delete</button>
+            </div>
           </div>
           <table><tbody>${linesHtml}</tbody></table>
         `;
-        div.querySelector('button').onclick = async () => {
+        div.querySelector('[data-act="edit"]').onclick = () => {
+          editingJournalId = j.id;
+          $('jFormTitle').textContent = `Editing Journal #${j.id}`;
+          $('btnPostJournal').textContent = `Update Journal #${j.id}`;
+          $('btnCancelEdit').style.display = '';
+          $('jDate').value = j.entry_date || '';
+          $('jType').value = j.journal_type || 'general';
+          $('jRef').value = j.ref_no || '';
+          $('jDesc').value = j.description || '';
+          $('jLines').innerHTML = '';
+          (j.lines || []).forEach((l) => addJournalLine(l.account_code, l.debit || '', l.credit || ''));
+          $('p-journals').scrollTop = 0;
+        };
+        div.querySelector('[data-act="del"]').onclick = async () => {
           if (!confirm(`Delete journal #${j.id}?`)) return;
           await fetch(API + '/journals/delete', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ entry_id: j.id }) });
+          if (editingJournalId === j.id) resetJournalForm();
           loadAll();
         };
         box.appendChild(div);
