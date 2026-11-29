@@ -122,15 +122,19 @@
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
         <span style="font-weight:700;font-size:13.5px;">Journal History</span>
-        <select id="jFilterType" style="width:auto;">
-          <option value="all">All Journals</option>
-          <option value="general">General</option>
-          <option value="sales">Sales</option>
-          <option value="purchase">Purchase</option>
-          <option value="cash_in">Cash In</option>
-          <option value="cash_out">Cash Out</option>
-        </select>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <button class="btn" id="btnAuditJournals" style="font-size:11.5px;padding:4px 9px;">🔧 Audit &amp; Fix</button>
+          <select id="jFilterType" style="width:auto;">
+            <option value="all">All Journals</option>
+            <option value="general">General</option>
+            <option value="sales">Sales</option>
+            <option value="purchase">Purchase</option>
+            <option value="cash_in">Cash In</option>
+            <option value="cash_out">Cash Out</option>
+          </select>
+        </div>
       </div>
+      <div id="auditBox" style="display:none;border:1px solid var(--border);background:var(--subtle);border-radius:8px;padding:10px;margin-bottom:10px;font-size:12px;"></div>
       <div id="journalsList"></div>
     </div>
   </div>
@@ -579,6 +583,66 @@
       });
     }
     $('jFilterType').onchange = loadAll;
+
+    async function runJournalAudit() {
+      const box = $('auditBox');
+      box.style.display = '';
+      box.innerHTML = '⏳ Scanning all journals...';
+      try {
+        const r = await fetch(API + '/journals/audit');
+        const d = await r.json();
+        if (!d.ok) { box.textContent = 'Error: ' + (d.error || 'Audit failed'); return; }
+        const issues = d.issues || [];
+        if (!issues.length) {
+          box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><span style="color:var(--success);font-weight:600;">✓ All ${d.total_scanned} journals passed accounting rules audit!</span><button class="btn" id="btnCloseAudit" style="padding:2px 7px;font-size:11px;">✕</button></div>`;
+          $('btnCloseAudit').onclick = () => { box.style.display = 'none'; };
+          return;
+        }
+        const rowsHtml = issues.map((iss) => `
+          <div style="border-top:1px solid var(--border);padding:6px 0;display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">
+            <div>
+              <strong>#${iss.id}</strong> ${esc(iss.description)}
+              <div style="color:var(--muted);margin-top:2px;">${iss.reasons.map((x) => '• ' + esc(x)).join('<br/>')}</div>
+            </div>
+            ${iss.suggest_delete ? `<button class="btn btn-danger" data-del-id="${iss.id}" style="padding:2px 7px;font-size:11px;">Delete #${iss.id}</button>` : ''}
+          </div>
+        `).join('');
+        box.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <span style="font-weight:700;color:var(--danger);">⚠ Found ${issues.length} issue(s) across ${d.total_scanned} journals</span>
+            <div style="display:flex;gap:6px;">
+              ${d.fixable_count > 0 ? `<button class="btn btn-primary" id="btnApplyAutoFix" style="padding:3px 9px;font-size:11.5px;">⚡ Apply Auto-Fix (${d.fixable_count})</button>` : ''}
+              <button class="btn" id="btnCloseAudit" style="padding:3px 7px;font-size:11px;">✕ Close</button>
+            </div>
+          </div>
+          ${rowsHtml}
+        `;
+        $('btnCloseAudit').onclick = () => { box.style.display = 'none'; };
+        if ($('btnApplyAutoFix')) {
+          $('btnApplyAutoFix').onclick = async () => {
+            const fr = await fetch(API + '/journals/autofix', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+            const fd = await fr.json();
+            if (!fd.ok) return notify(fd.error || 'Auto-fix failed');
+            notify(`Auto-fixed ${fd.fixed_count} journal(s)`);
+            await loadAll();
+            runJournalAudit();
+          };
+        }
+        box.querySelectorAll('[data-del-id]').forEach((btn) => {
+          btn.onclick = async () => {
+            const eid = Number(btn.dataset.delId);
+            if (!confirm(`Delete suspicious journal #${eid}?`)) return;
+            await fetch(API + '/journals/delete', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ entry_id: eid }) });
+            notify(`Deleted journal #${eid}`);
+            await loadAll();
+            runJournalAudit();
+          };
+        });
+      } catch (err) {
+        box.textContent = 'Error: ' + err.message;
+      }
+    }
+    $('btnAuditJournals').onclick = runJournalAudit;
 
     async function loadLedger() {
       const code = $('selLedgerAcc').value;

@@ -18,8 +18,12 @@ _QUESTION_RE = re.compile(
     r"(\?|\b(?:kenapa|mengapa|apa|bagaimana|gimana|jelaskan|penjelasan|explain|why|how|which\s+account|pos\s+apa|masuk\s+(?:pos|akun|debit|kredit|credit|mana)|apakah)\b)",
     re.IGNORECASE,
 )
+_CORRECTION_OR_QUOTE_RE = re.compile(
+    r"(\b[1-5]-\d{3}\b|#\d+|\bjurnal\s*#?\d+\b|\b(?:masih\s+masuk|kok|salah|keliru|padahal|bukan|seharusnya|harusnya|maksudnya|kebalik|terbalik)\b)",
+    re.IGNORECASE,
+)
 _MUTATION_CMD_RE = re.compile(
-    r"\b(?:catat|posting|post|buatkan\s+jurnal|tambah\s+jurnal|hapus\s+jurnal|delete\s+jurnal|edit\s+jurnal|ubah\s+jurnal|export\s+excel)\b",
+    r"\b(?:catat|posting|post|buatkan\s+jurnal|tambah\s+jurnal|hapus\s+jurnal|delete\s+journal|delete\s+jurnal|edit\s+jurnal|edit\s+journal|ubah\s+jurnal|export\s+excel)\b",
     re.IGNORECASE,
 )
 _ID_HINT_RE = re.compile(
@@ -29,7 +33,7 @@ _ID_HINT_RE = re.compile(
 
 
 def _is_question_intent(prompt: str) -> bool:
-    return bool(_QUESTION_RE.search(prompt)) and not bool(_MUTATION_CMD_RE.search(prompt))
+    return bool(_QUESTION_RE.search(prompt) or _CORRECTION_OR_QUOTE_RE.search(prompt)) and not bool(_MUTATION_CMD_RE.search(prompt))
 
 
 def _detect_response_language(prompt: str, state_lang: str) -> str:
@@ -58,6 +62,8 @@ def _parse_amount(num_str: str, suffix: str = "") -> float:
 def _parse_transactions_deterministic(prompt: str, today_str: str) -> list[Dict[str, Any]]:
     """Deterministically split & classify cash-in/sales vs cash-out/purchase clauses."""
     low = prompt.lower()
+    if _CORRECTION_OR_QUOTE_RE.search(prompt):
+        return []
     if any(k in low for k in ("hapus jurnal", "delete journal", "edit jurnal", "edit journal", "ubah jurnal", "export", "ekspor", "baca file", "read file", "analisa", "analisis", "analyze")):
         return []
 
@@ -260,6 +266,64 @@ def _build_compact_financial_context(
     )
 
 
+def _audit_journals(ws: Path, today_str: str) -> Dict[str, Any]:
+    """Scan all posted journals against deterministic accounting rules without mutating."""
+    journals = ledger_db.list_journals(ws)
+    issues: list[Dict[str, Any]] = []
+    for j in journals:
+        raw_lines = [
+            {
+                "account_code": str(l.get("account_code", "")),
+                "debit": round(float(l.get("debit") or 0), 2),
+                "credit": round(float(l.get("credit") or 0), 2),
+                "memo": str(l.get("memo") or ""),
+            }
+            for l in (j.get("lines") or [])
+        ]
+        before = {
+            "entry_date": str(j.get("entry_date") or ""),
+            "journal_type": str(j.get("journal_type") or "general"),
+            "ref_no": str(j.get("ref_no") or ""),
+            "description": str(j.get("description") or ""),
+            "lines": raw_lines,
+        }
+        after = _enforce_accounting_rules(before, today_str)
+        reasons: list[str] = []
+        if before["entry_date"] != after["entry_date"]:
+            reasons.append(f"Invalid date '{before['entry_date']}' → '{after['entry_date']}'")
+        if before["journal_type"] != after["journal_type"]:
+            reasons.append(f"Journal type '{before['journal_type']}' → '{after['journal_type']}'")
+
+        b_pairs = [(l["account_code"], l["debit"], l["credit"]) for l in before["lines"]]
+        a_pairs = [(l["account_code"], round(float(l.get("debit") or 0), 2), round(float(l.get("credit") or 0), 2)) for l in after["lines"]]
+        if b_pairs != a_pairs:
+            if len(b_pairs) == len(a_pairs):
+                reasons.append("Reversed Debit/Credit direction (Cash vs Expense/Revenue)")
+            else:
+                reasons.append("Unbalanced Debit/Credit lines (auto-balanced)")
+
+        suggest_delete = bool(_CORRECTION_OR_QUOTE_RE.search(before["description"]))
+        if suggest_delete:
+            reasons.append("Suspicious accidental post (contains account code / correction phrase)")
+
+        if reasons:
+            can_autofix = (before["entry_date"] != after["entry_date"]) or (before["journal_type"] != after["journal_type"]) or (b_pairs != a_pairs)
+            issues.append({
+                "id": j["id"],
+                "description": before["description"],
+                "reasons": reasons,
+                "can_autofix": can_autofix,
+                "suggest_delete": suggest_delete,
+                "before": before,
+                "after": after,
+            })
+    return {
+        "total_scanned": len(journals),
+        "issues": issues,
+        "fixable_count": sum(1 for x in issues if x["can_autofix"]),
+    }
+
+
 def handle_request(
     method: str,
     sub_path: str,
@@ -287,6 +351,10 @@ def handle_request(
         if sub == "journals":
             j_type = (query.get("type") or [""])[0].strip()
             return 200, {"journals": ledger_db.list_journals(ws, journal_type=j_type)}
+
+        if sub == "journals/audit":
+            import time as _time
+            return 200, {"ok": True, **_audit_journals(ws, _time.strftime("%Y-%m-%d"))}
 
         if sub == "ledger":
             code = (query.get("code") or [""])[0].strip()
@@ -363,6 +431,34 @@ def handle_request(
                     ref_no=str(body.get("ref_no", "")),
                 )
                 return 200, {"ok": True, "entry": entry}
+            except Exception as exc:
+                return 400, {"error": str(exc)}
+
+        if sub == "journals/autofix":
+            try:
+                import time as _time
+                today_str = _time.strftime("%Y-%m-%d")
+                audit = _audit_journals(ws, today_str)
+                req_ids = body.get("ids")
+                allow_ids = {int(x) for x in req_ids} if isinstance(req_ids, list) and req_ids else None
+                fixed_ids: list[int] = []
+                for iss in audit["issues"]:
+                    if not iss["can_autofix"]:
+                        continue
+                    if allow_ids is not None and iss["id"] not in allow_ids:
+                        continue
+                    aft = iss["after"]
+                    ledger_db.update_journal_entry(
+                        ws,
+                        entry_id=int(iss["id"]),
+                        entry_date=aft["entry_date"],
+                        description=aft["description"],
+                        lines=aft["lines"],
+                        journal_type=aft["journal_type"],
+                        ref_no=aft.get("ref_no", ""),
+                    )
+                    fixed_ids.append(int(iss["id"]))
+                return 200, {"ok": True, "fixed_count": len(fixed_ids), "fixed_ids": fixed_ids}
             except Exception as exc:
                 return 400, {"error": str(exc)}
 
@@ -558,7 +654,8 @@ def handle_request(
                     )
                 else:
                     reply = _call_llm(messages)
-                    actions = [] if mode == "explain" else _extract_actions(reply)
+                    allow_llm_actions = (mode == "execute") or bool(_MUTATION_CMD_RE.search(prompt))
+                    actions = _extract_actions(reply) if (mode != "explain" and allow_llm_actions) else []
                 mutated = False
                 notes = []
                 read_contents = []
