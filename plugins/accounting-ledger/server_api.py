@@ -14,6 +14,188 @@ from typing import Any, Dict, Tuple
 import excel_io
 import ledger_db
 
+_QUESTION_RE = re.compile(
+    r"(\?|\b(?:kenapa|mengapa|apa|bagaimana|gimana|jelaskan|penjelasan|explain|why|how|which\s+account|pos\s+apa|masuk\s+(?:pos|akun|debit|kredit|credit|mana)|apakah)\b)",
+    re.IGNORECASE,
+)
+_MUTATION_CMD_RE = re.compile(
+    r"\b(?:catat|posting|post|buatkan\s+jurnal|tambah\s+jurnal|hapus\s+jurnal|delete\s+jurnal|edit\s+jurnal|ubah\s+jurnal|export\s+excel)\b",
+    re.IGNORECASE,
+)
+_ID_HINT_RE = re.compile(
+    r"\b(?:beli|pembelian|jual|penjualan|kenapa|mengapa|jelaskan|pos|uang|masuk|keluar|catat|beban|kas|rupiah|jurnal|akun)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_question_intent(prompt: str) -> bool:
+    return bool(_QUESTION_RE.search(prompt)) and not bool(_MUTATION_CMD_RE.search(prompt))
+
+
+def _detect_response_language(prompt: str, state_lang: str) -> str:
+    if (not state_lang or state_lang == "en") and _ID_HINT_RE.search(prompt):
+        return "id"
+    return state_lang or "en"
+
+
+def _parse_amount(num_str: str, suffix: str = "") -> float:
+    s = num_str.strip().replace(" ", "")
+    if re.match(r"^\d{1,3}(?:\.\d{3})+$", s):
+        s = s.replace(".", "")
+    elif re.match(r"^\d{1,3}(?:,\d{3})+$", s):
+        s = s.replace(",", "")
+    else:
+        s = s.replace(",", ".")
+    val = float(s)
+    suf = (suffix or "").lower()
+    if suf in ("rb", "ribu", "k"):
+        val *= 1000
+    elif suf in ("jt", "juta", "m"):
+        val *= 1_000_000
+    return round(val, 2)
+
+
+def _parse_transactions_deterministic(prompt: str, today_str: str) -> list[Dict[str, Any]]:
+    """Deterministically split & classify cash-in/sales vs cash-out/purchase clauses."""
+    low = prompt.lower()
+    if any(k in low for k in ("hapus jurnal", "delete journal", "edit jurnal", "edit journal", "ubah jurnal", "export", "ekspor", "baca file", "read file", "analisa", "analisis", "analyze")):
+        return []
+
+    raw_chunks = re.split(r"[,;\n]+|\b(?:dan|lalu|kemudian|serta|and|then)\b", prompt, flags=re.IGNORECASE)
+    clauses: list[str] = []
+    for ch in raw_chunks:
+        parts = re.split(
+            r"(?<=\d)\s+(?=(?:beli|pembelian|kulakan|jual|penjualan|bayar|terima|masuk|keluar|pengeluaran|pendapatan|gaji|sewa|buy|bought|sell|sold|paid|received)\b)",
+            ch.strip(),
+            flags=re.IGNORECASE,
+        )
+        clauses.extend(p.strip() for p in parts if p.strip())
+
+    actions: list[Dict[str, Any]] = []
+    amt_re = re.compile(r"(?:rp\.?\s*)?(\d[\d.,]*)\s*(rb|ribu|jt|juta|k|m)?\b", re.IGNORECASE)
+    for cl in clauses:
+        matches = list(amt_re.finditer(cl))
+        if not matches:
+            continue
+        m = matches[-1]
+        try:
+            amt = _parse_amount(m.group(1), m.group(2) or "")
+        except Exception:
+            continue
+        if amt <= 0:
+            continue
+
+        cl_low = cl.lower()
+        cash_acc = "1-102" if any(k in cl_low for k in ("bank", "transfer", "qris", "bca", "bri", "mandiri", "bni")) else "1-101"
+        desc = re.sub(r"^\s*(?:ada|catat|tolong|mohon|input|buat)\s+", "", cl, flags=re.IGNORECASE).strip()
+        desc = re.sub(r"(?:rp\.?\s*)?\d[\d.,]*\s*(?:rb|ribu|jt|juta|k|m)?\s*$", "", desc, flags=re.IGNORECASE).strip(" :-")
+        if not desc:
+            desc = cl[:60]
+        desc = desc[0].upper() + desc[1:]
+
+        is_sale = any(k in cl_low for k in ("jual", "penjualan", "omzet", "sale", "sold", "revenue"))
+        is_cash_in = is_sale or any(k in cl_low for k in ("uang masuk", "masuk uang", "pendapatan", "terima", "modal", "investasi", "income", "cash in", "received"))
+        is_purchase = any(k in cl_low for k in ("beli", "pembelian", "kulakan", "purchase", "buy", "bought"))
+        is_cash_out = is_purchase or any(k in cl_low for k in ("pengeluaran", "keluar", "bayar", "biaya", "beban", "gaji", "sewa", "listrik", "air", "internet", "expense", "paid", "cash out"))
+
+        if is_sale or (is_cash_in and not is_cash_out):
+            j_type = "sales" if is_sale else "cash_in"
+            credit_acc = "3-101" if any(k in cl_low for k in ("modal", "investasi", "equity")) else "4-101"
+            actions.append({
+                "action": "add_journal",
+                "entry_date": today_str,
+                "journal_type": j_type,
+                "ref_no": "",
+                "description": desc,
+                "lines": [
+                    {"account_code": cash_acc, "debit": amt, "credit": 0, "memo": desc},
+                    {"account_code": credit_acc, "debit": 0, "credit": amt, "memo": desc},
+                ],
+            })
+        elif is_cash_out:
+            j_type = "purchase" if is_purchase else "cash_out"
+            if any(k in cl_low for k in ("gaji", "salary", "upah")):
+                debit_acc = "5-102"
+            elif any(k in cl_low for k in ("sewa", "listrik", "air", "internet", "rent", "utilit")):
+                debit_acc = "5-103"
+            elif any(k in cl_low for k in ("peralatan", "aset", "mesin", "laptop", "komputer", "equipment")):
+                debit_acc = "1-201"
+            else:
+                debit_acc = "5-101"
+            actions.append({
+                "action": "add_journal",
+                "entry_date": today_str,
+                "journal_type": j_type,
+                "ref_no": "",
+                "description": desc,
+                "lines": [
+                    {"account_code": debit_acc, "debit": amt, "credit": 0, "memo": desc},
+                    {"account_code": cash_acc, "debit": 0, "credit": amt, "memo": desc},
+                ],
+            })
+    return actions
+
+
+def _enforce_accounting_rules(act: Dict[str, Any], today_str: str) -> Dict[str, Any]:
+    """Enforce date, journal_type (sales/purchase), Debit/Credit direction, and balance."""
+    out = dict(act)
+    e_date = str(out.get("entry_date", "")).strip()
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", e_date):
+        e_date = today_str
+    out["entry_date"] = e_date
+
+    desc = str(out.get("description") or "").strip() or "AI Journal"
+    out["description"] = desc
+    desc_low = desc.lower()
+    j_type = str(out.get("journal_type", "general") or "general").strip().lower()
+    raw_lines = [dict(l) for l in (out.get("lines") or []) if isinstance(l, dict)]
+
+    codes = {str(l.get("account_code", "")) for l in raw_lines}
+    if j_type in ("general", ""):
+        if any(k in desc_low for k in ("jual", "penjualan", "omzet", "sale")) or any(c.startswith("4-") for c in codes):
+            j_type = "sales"
+        elif any(k in desc_low for k in ("beli", "pembelian", "kulakan", "purchase")):
+            j_type = "purchase"
+        elif any(c.startswith("5-") for c in codes):
+            j_type = "cash_out"
+    elif j_type == "cash_in" and any(k in desc_low for k in ("jual", "penjualan", "omzet", "sale")):
+        j_type = "sales"
+    elif j_type == "cash_out" and any(k in desc_low for k in ("beli", "pembelian", "kulakan", "purchase")):
+        j_type = "purchase"
+    out["journal_type"] = j_type
+
+    # Direction guardrail: prevent Cash Debit on purchase/cash_out or Cash Credit on sales/cash_in
+    if j_type in ("purchase", "cash_out"):
+        cash_debited = any(str(l.get("account_code", "")) in ("1-101", "1-102") and float(l.get("debit") or 0) > 0 for l in raw_lines)
+        exp_credited = any(str(l.get("account_code", "")).startswith(("5-", "1-201")) and float(l.get("credit") or 0) > 0 for l in raw_lines)
+        if cash_debited and exp_credited:
+            for l in raw_lines:
+                l["debit"], l["credit"] = float(l.get("credit") or 0), float(l.get("debit") or 0)
+    elif j_type in ("sales", "cash_in"):
+        cash_credited = any(str(l.get("account_code", "")) in ("1-101", "1-102") and float(l.get("credit") or 0) > 0 for l in raw_lines)
+        rev_debited = any(str(l.get("account_code", "")).startswith(("4-", "3-")) and float(l.get("debit") or 0) > 0 for l in raw_lines)
+        if cash_credited and rev_debited:
+            for l in raw_lines:
+                l["debit"], l["credit"] = float(l.get("credit") or 0), float(l.get("debit") or 0)
+
+    tot_d = sum(float(l.get("debit") or 0) for l in raw_lines)
+    tot_c = sum(float(l.get("credit") or 0) for l in raw_lines)
+    diff = round(tot_d - tot_c, 2)
+    if abs(diff) > 0.01:
+        has_cash_debit = any(str(l.get("account_code", "")) in ("1-101", "1-102") and float(l.get("debit") or 0) > 0 for l in raw_lines)
+        if diff > 0 and has_cash_debit:
+            bal_acc, bal_memo = "4-101", "Auto-balanced Revenue"
+        else:
+            bal_acc, bal_memo = "1-101", f"Kas ({desc})"
+        raw_lines.append({
+            "account_code": bal_acc,
+            "debit": abs(diff) if diff < 0 else 0,
+            "credit": diff if diff > 0 else 0,
+            "memo": bal_memo,
+        })
+    out["lines"] = raw_lines
+    return out
+
 
 def handle_request(
     method: str,
@@ -191,6 +373,8 @@ def handle_request(
             mode = str(body.get("mode", "auto") or "auto").strip().lower()
             if mode not in ("auto", "explain", "execute"):
                 mode = "auto"
+            if mode == "auto" and _is_question_intent(prompt):
+                mode = "explain"
             history = body.get("history") or []
             if not prompt:
                 return 400, {"error": "Prompt is required"}
@@ -200,7 +384,7 @@ def handle_request(
                     state.server_mgr.start(state.model_name, loras=config.get_active_loras())
                 base_url = f"http://127.0.0.1:{state.llama_port}"
                 model_name = Path(state.model_name).name if state.model_name else "local-model"
-                lang = str(getattr(state, "language", "en") or "en")
+                lang = _detect_response_language(prompt, str(getattr(state, "language", "en") or "en"))
                 lang_map = {
                     "id": "Indonesian (Bahasa Indonesia)", "cn": "Simplified Chinese",
                     "ja": "Japanese", "ko": "Korean", "es": "Spanish",
@@ -226,11 +410,12 @@ def handle_request(
                         f"Today's date is {today_str}. Chart of Accounts: {coa_summary}\n"
                         f"MODE: EXPLAIN ONLY.\n"
                         f"STRICT RULES:\n"
-                        f"1. Do NOT output JSON action blocks (no add_journal, edit_journal, delete_journal, etc.) and do NOT modify any data.\n"
-                        f"2. Explain clearly in {lang_name} using simple, beginner-friendly language:\n"
-                        f"   - Why an account goes to Debit vs Credit (normal balances: Asset & Expense increase on Debit; Liability, Equity & Revenue increase on Credit).\n"
-                        f"   - Which Chart of Accounts code(s) a transaction should be posted to and why.\n"
-                        f"   - Reference the user's actual recent journals and balances when relevant."
+                        f"1. Do NOT output any ```json``` blocks or action JSON (no add_journal, edit_journal, delete_journal) and do NOT modify any data.\n"
+                        f"2. Always follow standard Double-Entry Accounting truth:\n"
+                        f"   - Cash / Bank (1-101, 1-102) are ASSETS: increase on DEBIT, decrease on CREDIT.\n"
+                        f"   - Buying goods / paying expenses (e.g. Beban Operasional 5-101): Expense INCREASES on DEBIT (5-101 Debit), Cash DECREASES on CREDIT (1-101 Credit). NEVER say Cash is debited when spending money.\n"
+                        f"   - Sales / Revenue (4-101): Cash INCREASES on DEBIT (1-101 Debit), Revenue INCREASES on CREDIT (4-101 Credit).\n"
+                        f"3. Explain clearly in {lang_name} using simple, beginner-friendly language and reference the user's actual journals/accounts when relevant."
                     )
                 else:
                     mode_note = (
@@ -304,8 +489,17 @@ def handle_request(
                                 pos += 1
                     return acts
 
-                reply = _call_llm(messages)
-                actions = [] if mode == "explain" else _extract_actions(reply)
+                det_actions = [] if mode == "explain" else _parse_transactions_deterministic(prompt, today_str)
+                if det_actions:
+                    actions = det_actions
+                    reply = (
+                        f"Dicatat {len(det_actions)} transaksi secara terpisah sesuai aturan akuntansi:"
+                        if lang == "id"
+                        else f"Recorded {len(det_actions)} separate journal entries using accounting business rules:"
+                    )
+                else:
+                    reply = _call_llm(messages)
+                    actions = [] if mode == "explain" else _extract_actions(reply)
                 mutated = False
                 notes = []
                 read_contents = []
@@ -314,55 +508,31 @@ def handle_request(
                     aname = act.get("action")
                     try:
                         if aname == "add_journal":
-                            raw_lines = [dict(l) for l in (act.get("lines") or []) if isinstance(l, dict)]
-                            e_date = str(act.get("entry_date", "")).strip()
-                            if not re.match(r"^\d{4}-\d{2}-\d{2}$", e_date):
-                                e_date = today_str
-                            desc_str = str(act.get("description") or "").strip() or "AI Journal"
-                            tot_d = sum(float(l.get("debit") or 0) for l in raw_lines)
-                            tot_c = sum(float(l.get("credit") or 0) for l in raw_lines)
-                            diff = round(tot_d - tot_c, 2)
-                            if abs(diff) > 0.01:
-                                has_cash_debit = any(str(l.get("account_code", "")) in ("1-101", "1-102") and float(l.get("debit") or 0) > 0 for l in raw_lines)
-                                if diff > 0 and has_cash_debit:
-                                    # Cash was debited (money in) -> credit Revenue 4-101 instead of crediting Cash back!
-                                    bal_acc, bal_memo = "4-101", "Auto-balanced Revenue"
-                                else:
-                                    bal_acc, bal_memo = "1-101", f"Kas ({desc_str})"
-                                raw_lines.append({
-                                    "account_code": bal_acc,
-                                    "debit": abs(diff) if diff < 0 else 0,
-                                    "credit": diff if diff > 0 else 0,
-                                    "memo": bal_memo,
-                                })
+                            norm = _enforce_accounting_rules(act, today_str)
                             entry = ledger_db.create_journal_entry(
                                 ws,
-                                entry_date=e_date,
-                                description=desc_str,
-                                lines=raw_lines,
-                                journal_type=str(act.get("journal_type", "general")),
-                                ref_no=str(act.get("ref_no", "")),
+                                entry_date=norm["entry_date"],
+                                description=norm["description"],
+                                lines=norm["lines"],
+                                journal_type=norm["journal_type"],
+                                ref_no=str(norm.get("ref_no", "")),
                             )
                             mutated = True
-                            notes.append(f"✓ Posted Journal #{entry.get('id')} ({desc_str})")
+                            notes.append(f"✓ Posted Journal #{entry.get('id')} [{norm['journal_type']}] ({norm['description']})")
                         elif aname == "edit_journal":
                             eid = int(act.get("entry_id", 0) or 0)
-                            raw_lines = [dict(l) for l in (act.get("lines") or []) if isinstance(l, dict)]
-                            e_date = str(act.get("entry_date", "")).strip()
-                            if not re.match(r"^\d{4}-\d{2}-\d{2}$", e_date):
-                                e_date = today_str
-                            desc_str = str(act.get("description") or "").strip() or "AI Journal"
+                            norm = _enforce_accounting_rules(act, today_str)
                             entry = ledger_db.update_journal_entry(
                                 ws,
                                 entry_id=eid,
-                                entry_date=e_date,
-                                description=desc_str,
-                                lines=raw_lines,
-                                journal_type=str(act.get("journal_type", "general")),
-                                ref_no=str(act.get("ref_no", "")),
+                                entry_date=norm["entry_date"],
+                                description=norm["description"],
+                                lines=norm["lines"],
+                                journal_type=norm["journal_type"],
+                                ref_no=str(norm.get("ref_no", "")),
                             )
                             mutated = True
-                            notes.append(f"✓ Updated Journal #{entry.get('id')} ({desc_str})")
+                            notes.append(f"✓ Updated Journal #{entry.get('id')} ({norm['description']})")
                         elif aname == "delete_journal":
                             ok = ledger_db.delete_journal_entry(ws, int(act.get("entry_id", 0) or 0))
                             mutated = mutated or ok
