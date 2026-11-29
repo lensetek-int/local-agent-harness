@@ -48,12 +48,20 @@
     .pill { font-size: 11px; padding: 3px 8px; border-radius: 999px; font-weight: 600; }
     .pill.ok { background: var(--success-soft); color: var(--success); }
     .pill.bad { background: var(--danger-soft); color: var(--danger); }
+    .md-body { line-height: 1.5; white-space: normal; }
+    .md-body p { margin: 0 0 6px; } .md-body p:last-child { margin-bottom: 0; }
+    .md-body h1,.md-body h2,.md-body h3,.md-body h4 { margin: 8px 0 4px; font-size: 13px; }
+    .md-body ul,.md-body ol { margin: 4px 0 6px; padding-left: 18px; }
+    .md-body pre { background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 8px; overflow-x: auto; font-size: 11.5px; margin: 6px 0; }
+    .md-body code { background: rgba(127,127,127,0.14); padding: 1px 4px; border-radius: 4px; font-size: 11.5px; }
+    .md-body pre code { background: none; padding: 0; }
+    .md-body table { width: 100%; border-collapse: collapse; margin: 6px 0; font-size: 11.5px; }
+    .md-body th,.md-body td { border: 1px solid var(--border); padding: 4px 6px; text-align: left; }
   </style>
 </head>
 <body>
   <div class="tabs">
     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-      <strong style="font-size:13.5px;color:var(--accent);">GLIII</strong>
       <select id="selCompany" style="max-width:170px;font-weight:600;" title="Switch Company / Accounting Project"></select>
       <button class="btn" id="btnNewCompany" style="padding:4px 8px;font-size:11px;" title="Create New Company Project">+ Project</button>
       <span id="compBadge" style="font-size:11px;color:var(--muted);"></span>
@@ -817,16 +825,52 @@
 
     const ACC_CHAT_KEY = 'lensetek_acc_ai_chat_v1';
     const accAiHistory = (() => { try { return JSON.parse(localStorage.getItem(ACC_CHAT_KEY) || '[]') || []; } catch { return []; } })();
+    function renderMd(src) {
+      const blocks = [];
+      let s = String(src || '').replace(/```([\w+-]*)\n?([\s\S]*?)```/g, (_, _lang, code) => {
+        blocks.push(`<pre><code>${esc(code.replace(/\n$/, ''))}</code></pre>`);
+        return `\x00BLK${blocks.length - 1}\x00`;
+      });
+      s = esc(s);
+      s = s.replace(/(?:^|\n)(\|.+\|\n\|[\s:|-]+\|\n(?:\|.+\|(?:\n|$))*)/g, (_, tbl) => {
+        const rows = tbl.trim().split('\n').filter((_, i) => i !== 1);
+        const html = rows.map((r, ri) => {
+          const tag = ri === 0 ? 'th' : 'td';
+          const cells = r.replace(/^\||\|$/g, '').split('|').map((c) => `<${tag}>${c.trim()}</${tag}>`).join('');
+          return `<tr>${cells}</tr>`;
+        }).join('');
+        return `\n<table>${html}</table>\n`;
+      });
+      s = s.replace(/^#{1,4}\s+(.+)$/gm, '<h4>$1</h4>');
+      s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+      s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+      s = s.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+      s = s.replace(/(?:^|\n)((?:[-*]\s+.+(?:\n|$))+)/g, (_, grp) => {
+        const items = grp.trim().split('\n').map((l) => `<li>${l.replace(/^[-*]\s+/, '')}</li>`).join('');
+        return `\n<ul>${items}</ul>\n`;
+      });
+      s = s.replace(/(?:^|\n)((?:\d+\.\s+.+(?:\n|$))+)/g, (_, grp) => {
+        const items = grp.trim().split('\n').map((l) => `<li>${l.replace(/^\d+\.\s+/, '')}</li>`).join('');
+        return `\n<ol>${items}</ol>\n`;
+      });
+      s = s.replace(/\n{2,}/g, '</p><p>').replace(/\n/g, '<br/>');
+      s = `<p>${s}</p>`.replace(/<p>\s*(<(?:ul|ol|table|h4|pre)[\s\S]*?<\/(?:ul|ol|table|h4|pre)>)\s*<\/p>/g, '$1');
+      return s.replace(/\x00BLK(\d+)\x00/g, (_, i) => blocks[Number(i)] || '');
+    }
     function renderAccAiHistory() {
       const box = $('accAiMessages');
       if (!accAiHistory.length) return;
       box.innerHTML = '';
       accAiHistory.forEach((m) => {
         const div = document.createElement('div');
-        div.style.cssText = m.role === 'user'
-          ? 'align-self:flex-end;background:var(--accent);color:#fff;padding:7px 11px;border-radius:10px;max-width:85%;white-space:pre-wrap;'
-          : 'align-self:flex-start;background:var(--subtle);border:1px solid var(--border);padding:8px 11px;border-radius:10px;max-width:92%;white-space:pre-wrap;';
-        div.textContent = m.content || '';
+        if (m.role === 'user') {
+          div.style.cssText = 'align-self:flex-end;background:var(--accent);color:#fff;padding:7px 11px;border-radius:10px;max-width:85%;white-space:pre-wrap;';
+          div.textContent = m.content || '';
+        } else {
+          div.className = 'md-body';
+          div.style.cssText = 'align-self:flex-start;background:var(--subtle);border:1px solid var(--border);padding:8px 11px;border-radius:10px;max-width:92%;';
+          div.innerHTML = renderMd(m.content || '');
+        }
         box.appendChild(div);
       });
       box.scrollTop = box.scrollHeight;
@@ -847,7 +891,8 @@
       box.appendChild(uDiv);
 
       const aDiv = document.createElement('div');
-      aDiv.style.cssText = 'align-self:flex-start;background:var(--subtle);border:1px solid var(--border);padding:8px 11px;border-radius:10px;max-width:92%;white-space:pre-wrap;';
+      aDiv.className = 'md-body';
+      aDiv.style.cssText = 'align-self:flex-start;background:var(--subtle);border:1px solid var(--border);padding:8px 11px;border-radius:10px;max-width:92%;';
       aDiv.textContent = '⏳ Thinking...';
       box.appendChild(aDiv);
       box.scrollTop = box.scrollHeight;
@@ -865,7 +910,7 @@
         });
         const d = await r.json();
         if (!d.ok) { aDiv.textContent = 'Error: ' + (d.error || 'Failed'); return; }
-        aDiv.textContent = (d.reply || '') + (d.action_note ? `\n\n[${d.action_note}]` : '');
+        aDiv.innerHTML = renderMd((d.reply || '') + (d.action_note ? `\n\n[${d.action_note}]` : ''));
         if (Array.isArray(d.drafts) && d.drafts.length > 0) {
           const wrap = document.createElement('div');
           wrap.style.cssText = 'margin-top:8px;display:flex;flex-direction:column;gap:6px;';

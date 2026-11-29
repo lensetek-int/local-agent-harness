@@ -40,6 +40,13 @@
     .bottom-term { height: 190px; background: var(--surface); border-top: 1px solid var(--border); display: flex; flex-direction: column; flex-shrink: 0; }
     .term-tabs { display: flex; justify-content: space-between; align-items: center; padding: 4px 10px; border-bottom: 1px solid var(--border); background: var(--subtle); gap: 8px; }
     .term-out { flex: 1; overflow-y: auto; padding: 8px 12px; font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; white-space: pre-wrap; color: var(--text); }
+    .md-body { line-height: 1.5; white-space: normal; }
+    .md-body p { margin: 0 0 6px; } .md-body p:last-child { margin-bottom: 0; }
+    .md-body h1,.md-body h2,.md-body h3,.md-body h4 { margin: 6px 0 4px; font-size: 12.5px; }
+    .md-body ul,.md-body ol { margin: 4px 0 6px; padding-left: 18px; }
+    .md-body pre { background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 8px; overflow-x: auto; font-size: 11px; margin: 6px 0; }
+    .md-body code { background: rgba(127,127,127,0.14); padding: 1px 4px; border-radius: 4px; font-size: 11px; }
+    .md-body pre code { background: none; padding: 0; }
   </style>
 </head>
 <body>
@@ -358,16 +365,44 @@
 
     const IOT_CHAT_KEY = 'lensetek_iot_ai_chat_v1';
     const iotAiHistory = (() => { try { return JSON.parse(localStorage.getItem(IOT_CHAT_KEY) || '[]') || []; } catch { return []; } })();
+    function escHtml(s) { return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+    function renderMd(src) {
+      const blocks = [];
+      let s = String(src || '').replace(/```([\w+-]*)\n?([\s\S]*?)```/g, (_, _lang, code) => {
+        blocks.push(`<pre><code>${escHtml(code.replace(/\n$/, ''))}</code></pre>`);
+        return `\x00BLK${blocks.length - 1}\x00`;
+      });
+      s = escHtml(s);
+      s = s.replace(/^#{1,4}\s+(.+)$/gm, '<h4>$1</h4>');
+      s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+      s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+      s = s.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+      s = s.replace(/(?:^|\n)((?:[-*]\s+.+(?:\n|$))+)/g, (_, grp) => {
+        const items = grp.trim().split('\n').map((l) => `<li>${l.replace(/^[-*]\s+/, '')}</li>`).join('');
+        return `\n<ul>${items}</ul>\n`;
+      });
+      s = s.replace(/(?:^|\n)((?:\d+\.\s+.+(?:\n|$))+)/g, (_, grp) => {
+        const items = grp.trim().split('\n').map((l) => `<li>${l.replace(/^\d+\.\s+/, '')}</li>`).join('');
+        return `\n<ol>${items}</ol>\n`;
+      });
+      s = s.replace(/\n{2,}/g, '</p><p>').replace(/\n/g, '<br/>');
+      s = `<p>${s}</p>`.replace(/<p>\s*(<(?:ul|ol|h4|pre)[\s\S]*?<\/(?:ul|ol|h4|pre)>)\s*<\/p>/g, '$1');
+      return s.replace(/\x00BLK(\d+)\x00/g, (_, i) => blocks[Number(i)] || '');
+    }
     function renderIotAiHistory() {
       const box = $('iotAiMessages');
       if (!iotAiHistory.length) return;
       box.innerHTML = '';
       iotAiHistory.forEach((m) => {
         const div = document.createElement('div');
-        div.style.cssText = m.role === 'user'
-          ? 'align-self:flex-end;background:var(--accent);color:#fff;padding:5px 9px;border-radius:8px;max-width:85%;white-space:pre-wrap;'
-          : 'align-self:flex-start;background:var(--subtle);border:1px solid var(--border);padding:6px 9px;border-radius:8px;max-width:95%;white-space:pre-wrap;';
-        div.textContent = m.content || '';
+        if (m.role === 'user') {
+          div.style.cssText = 'align-self:flex-end;background:var(--accent);color:#fff;padding:5px 9px;border-radius:8px;max-width:85%;white-space:pre-wrap;';
+          div.textContent = m.content || '';
+        } else {
+          div.className = 'md-body';
+          div.style.cssText = 'align-self:flex-start;background:var(--subtle);border:1px solid var(--border);padding:6px 9px;border-radius:8px;max-width:95%;';
+          div.innerHTML = renderMd(m.content || '');
+        }
         box.appendChild(div);
       });
       box.scrollTop = box.scrollHeight;
@@ -389,7 +424,8 @@
       box.appendChild(uDiv);
 
       const aDiv = document.createElement('div');
-      aDiv.style.cssText = 'align-self:flex-start;background:var(--subtle);border:1px solid var(--border);padding:6px 9px;border-radius:8px;max-width:95%;white-space:pre-wrap;';
+      aDiv.className = 'md-body';
+      aDiv.style.cssText = 'align-self:flex-start;background:var(--subtle);border:1px solid var(--border);padding:6px 9px;border-radius:8px;max-width:95%;';
       aDiv.textContent = '⏳ Thinking...';
       box.appendChild(aDiv);
       box.scrollTop = box.scrollHeight;
@@ -418,7 +454,7 @@
           aDiv.textContent = 'Error: ' + (d.error || 'AI request failed');
           return;
         }
-        aDiv.textContent = d.reply || '';
+        aDiv.innerHTML = renderMd(d.reply || '');
         iotAiHistory.push({ role: 'user', content: prompt }, { role: 'assistant', content: d.reply || '' });
         try { localStorage.setItem(IOT_CHAT_KEY, JSON.stringify(iotAiHistory.slice(-40))); } catch {}
         if (d.code) {
