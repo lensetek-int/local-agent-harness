@@ -133,6 +133,8 @@ def handle_request(
                 }
                 lang_name = lang_map.get(lang, "English")
 
+                import time as _time
+                today_str = _time.strftime("%Y-%m-%d")
                 accounts = ledger_db.list_accounts(ws)
                 journals = ledger_db.list_journals(ws)[:25]
                 reports = ledger_db.get_financial_statements(ws)
@@ -145,18 +147,21 @@ def handle_request(
 
                 sys_prompt = (
                     f"You are an expert Double-Entry Accountant AI integrated with SQLite ledger and workspace files.\n"
+                    f"Today's date is {today_str}. Always use '{today_str}' when no date is specified.\n"
                     f"Chart of Accounts: {coa_summary}\n"
-                    f"Import Template Columns: entry_date (YYYY-MM-DD), journal_type (general|sales|purchase|cash_in|cash_out|adjusting), ref_no, description, account_code, debit, credit, memo.\n"
-                    f"If the user asks to record journals, delete a journal, add an account, read/write/edit/append a workspace file, or export Excel, output ONE ```json ... ``` block containing a JSON array of actions, e.g.:\n"
+                    f"CRITICAL ACCOUNTING RULES:\n"
+                    f"1. Create ONE separate `add_journal` object per transaction (NEVER mix cash-in and cash-out in the same journal entry!).\n"
+                    f"2. Put the exact transaction item in `description` AND `memo` (e.g. 'Beli minyak', 'Masuk uang').\n"
+                    f"3. Every journal MUST have balanced Debit == Credit:\n"
+                    f"   - Cash In / Uang Masuk (no expense): Debit 1-101 Kas, Credit 4-101 Pendapatan Usaha (or 3-101 Modal).\n"
+                    f"   - Cash Out / Beli barang / Pengeluaran: Debit 5-101 Beban Operasional (with item in memo/description), Credit 1-101 Kas.\n"
+                    f"Example for 'masuk uang 100000 dan pengeluaran minyak 20000':\n"
                     f"```json\n[\n"
-                    f"  {{\"action\": \"add_journal\", \"entry_date\": \"YYYY-MM-DD\", \"journal_type\": \"sales\", \"ref_no\": \"\", \"description\": \"Penjualan beras\", \"lines\": [{{\"account_code\": \"1-101\", \"debit\": 10000, \"credit\": 0}}, {{\"account_code\": \"4-101\", \"debit\": 0, \"credit\": 10000}}]}},\n"
-                    f"  {{\"action\": \"read_file\", \"path\": \"notes.txt\"}},\n"
-                    f"  {{\"action\": \"write_file\", \"path\": \"laporan.md\", \"content\": \"...\"}},\n"
-                    f"  {{\"action\": \"append_file\", \"path\": \"laporan.md\", \"content\": \"...\"}},\n"
-                    f"  {{\"action\": \"edit_file\", \"path\": \"laporan.md\", \"target\": \"old\", \"replacement\": \"new\"}},\n"
-                    f"  {{\"action\": \"export_excel\", \"path\": \"accounting_export.xlsx\"}}\n"
+                    f"  {{\"action\": \"add_journal\", \"entry_date\": \"{today_str}\", \"journal_type\": \"cash_in\", \"ref_no\": \"\", \"description\": \"Penerimaan uang masuk\", \"lines\": [{{\"account_code\": \"1-101\", \"debit\": 100000, \"credit\": 0, \"memo\": \"Uang masuk\"}}, {{\"account_code\": \"4-101\", \"debit\": 0, \"credit\": 100000, \"memo\": \"Pendapatan\"}}]}},\n"
+                    f"  {{\"action\": \"add_journal\", \"entry_date\": \"{today_str}\", \"journal_type\": \"cash_out\", \"ref_no\": \"\", \"description\": \"Pembelian minyak\", \"lines\": [{{\"account_code\": \"5-101\", \"debit\": 20000, \"credit\": 0, \"memo\": \"Beli minyak\"}}, {{\"account_code\": \"1-101\", \"debit\": 0, \"credit\": 20000, \"memo\": \"Kas keluar beli minyak\"}}]}}\n"
                     f"]\n```\n"
-                    f"Always ensure Debit == Credit in every journal. Respond clearly in {lang_name}."
+                    f"Other supported actions: `delete_journal`, `add_account`, `read_file`, `write_file`, `append_file`, `edit_file`, `export_excel`.\n"
+                    f"Respond clearly in {lang_name}."
                 )
                 ctx_msg = (
                     f"Workspace files: {', '.join(ws_files)}\n"
@@ -216,27 +221,37 @@ def handle_request(
                     aname = act.get("action")
                     try:
                         if aname == "add_journal":
-                            raw_lines = list(act.get("lines") or [])
+                            raw_lines = [dict(l) for l in (act.get("lines") or []) if isinstance(l, dict)]
+                            e_date = str(act.get("entry_date", "")).strip()
+                            if not re.match(r"^\d{4}-\d{2}-\d{2}$", e_date):
+                                e_date = today_str
+                            desc_str = str(act.get("description") or "").strip() or "AI Journal"
                             tot_d = sum(float(l.get("debit") or 0) for l in raw_lines)
                             tot_c = sum(float(l.get("credit") or 0) for l in raw_lines)
                             diff = round(tot_d - tot_c, 2)
                             if abs(diff) > 0.01:
+                                has_cash_debit = any(str(l.get("account_code", "")) in ("1-101", "1-102") and float(l.get("debit") or 0) > 0 for l in raw_lines)
+                                if diff > 0 and has_cash_debit:
+                                    # Cash was debited (money in) -> credit Revenue 4-101 instead of crediting Cash back!
+                                    bal_acc, bal_memo = "4-101", "Auto-balanced Revenue"
+                                else:
+                                    bal_acc, bal_memo = "1-101", f"Kas ({desc_str})"
                                 raw_lines.append({
-                                    "account_code": "1-101",
+                                    "account_code": bal_acc,
                                     "debit": abs(diff) if diff < 0 else 0,
                                     "credit": diff if diff > 0 else 0,
-                                    "memo": "Auto-balanced Cash",
+                                    "memo": bal_memo,
                                 })
                             entry = ledger_db.create_journal_entry(
                                 ws,
-                                entry_date=str(act.get("entry_date", "")),
-                                description=str(act.get("description", "AI Journal")),
+                                entry_date=e_date,
+                                description=desc_str,
                                 lines=raw_lines,
                                 journal_type=str(act.get("journal_type", "general")),
                                 ref_no=str(act.get("ref_no", "")),
                             )
                             mutated = True
-                            notes.append(f"✓ Posted Journal #{entry.get('id')} ({entry.get('description')})")
+                            notes.append(f"✓ Posted Journal #{entry.get('id')} ({desc_str})")
                         elif aname == "delete_journal":
                             ok = ledger_db.delete_journal_entry(ws, int(act.get("entry_id", 0) or 0))
                             mutated = mutated or ok

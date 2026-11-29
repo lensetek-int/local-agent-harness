@@ -57,6 +57,8 @@
       <span style="font-size:11px;color:var(--muted);">Double-Entry SQLite</span>
     </div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+      <a href="https://huggingface.co/lensetek/asadeltek-indo-tax-3b" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--accent);text-decoration:none;font-weight:600;" title="Open on Hugging Face">✨ Rec: asadeltek-indo-tax-3b</a>
+      <button class="btn btn-primary" id="btnRecModelAcc" style="padding:4px 9px;font-size:11px;">⬇ Download &amp; Use</button>
       <button class="btn" id="btnExportXlsx" title="Export all journals & reports to 1 multi-sheet Excel file">📊 Export Excel</button>
       <button class="btn" id="btnDownloadTpl" title="Download Excel Import Template">📥 Template</button>
       <button class="btn" id="btnImportFile" title="Import Journals from .xlsx or .csv">📤 Import</button>
@@ -497,6 +499,68 @@
     }
     $('btnAccAiSend').onclick = sendAccAiPrompt;
     $('txtAccAiPrompt').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendAccAiPrompt(); });
+
+    async function setupRecModel(btnId, repoId) {
+      const btn = $(btnId);
+      if (!btn) return;
+      btn.onclick = async () => {
+        btn.disabled = true;
+        btn.textContent = 'Checking...';
+        try {
+          const stRes = await fetch('/api/state');
+          const stData = await stRes.json();
+          const fRes = await fetch('/api/models/hf/files?repo=' + encodeURIComponent(repoId));
+          const fData = await fRes.json();
+          const files = fData.files || [];
+          if (!files.length) throw new Error('No .gguf files found in ' + repoId);
+          const loras = files.filter((f) => f.is_lora).map((f) => f.path);
+          const bases = files.filter((f) => !f.is_lora);
+          const pick = bases.find((f) => /q4_k_m/i.test(f.path)) || bases[0] || files[0];
+          const baseName = pick.path.split('/').pop();
+          const existing = (stData.models || []).find((m) => m.name === baseName);
+          if (existing) {
+            btn.textContent = 'Activating...';
+            await fetch('/api/settings', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ model: existing.path }) });
+            window.parent.postMessage({ type: 'refresh_state' }, '*');
+            notify('Activated ' + baseName);
+            btn.textContent = '✓ Active';
+            return;
+          }
+          const dlRes = await fetch('/api/models/hf/download', {
+            method: 'POST', headers: {'Content-Type':'application/json'},
+            body: JSON.stringify({ repo_id: repoId, filename: pick.path, auto_switch: true, is_lora: Boolean(pick.is_lora), extra_loras: loras }),
+          });
+          const dlData = await dlRes.json();
+          if (!dlData.ok) throw new Error(dlData.error || 'Download failed');
+          const jid = dlData.job_id;
+          const poll = setInterval(async () => {
+            try {
+              const pr = await fetch('/api/models/hf/download_status?job_id=' + encodeURIComponent(jid));
+              const pd = await pr.json();
+              if (pd.status === 'downloading') {
+                btn.textContent = `⬇ ${pd.progress_pct || 0}%`;
+              } else if (pd.status === 'done') {
+                clearInterval(poll);
+                window.parent.postMessage({ type: 'refresh_state' }, '*');
+                notify('Downloaded & activated ' + baseName);
+                btn.textContent = '✓ Active';
+                btn.disabled = false;
+              } else if (pd.status === 'error' || pd.status === 'cancelled') {
+                clearInterval(poll);
+                notify(pd.message || 'Download failed');
+                btn.textContent = '⬇ Download & Use';
+                btn.disabled = false;
+              }
+            } catch {}
+          }, 900);
+        } catch (err) {
+          notify(err.message);
+          btn.textContent = '⬇ Download & Use';
+          btn.disabled = false;
+        }
+      };
+    }
+    setupRecModel('btnRecModelAcc', 'lensetek/asadeltek-indo-tax-3b');
 
     loadAll();
   </script>

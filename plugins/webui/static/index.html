@@ -3732,6 +3732,8 @@
         sendPrompt();
       } else if (e.data.type === 'toast' && e.data.message) {
         showToast(e.data.message);
+      } else if (e.data.type === 'refresh_state') {
+        loadState();
       }
     });
 
