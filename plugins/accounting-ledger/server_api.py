@@ -137,17 +137,29 @@ def handle_request(
                 journals = ledger_db.list_journals(ws)[:25]
                 reports = ledger_db.get_financial_statements(ws)
                 coa_summary = ", ".join(f"{a['code']}:{a['name']}({a['type']})" for a in accounts)
+                ws_files = [
+                    str(p.relative_to(ws)).replace("\\", "/")
+                    for p in sorted(ws.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))
+                    if not p.name.startswith(".")
+                ][:40]
 
                 sys_prompt = (
-                    f"You are an expert Double-Entry Accountant AI integrated with SQLite ledger.\n"
+                    f"You are an expert Double-Entry Accountant AI integrated with SQLite ledger and workspace files.\n"
                     f"Chart of Accounts: {coa_summary}\n"
                     f"Import Template Columns: entry_date (YYYY-MM-DD), journal_type (general|sales|purchase|cash_in|cash_out|adjusting), ref_no, description, account_code, debit, credit, memo.\n"
-                    f"If the user asks you to record/post a journal entry, delete an entry, or add an account, output a JSON action block:\n"
-                    f"```json\n{{\"action\": \"add_journal\", \"entry_date\": \"YYYY-MM-DD\", \"journal_type\": \"general\", \"ref_no\": \"\", \"description\": \"...\", \"lines\": [{{\"account_code\": \"1101\", \"debit\": 1000, \"credit\": 0, \"memo\": \"\"}}]}}\n```\n"
-                    f"Or `{{\"action\": \"delete_journal\", \"entry_id\": 1}}` or `{{\"action\": \"add_account\", \"code\": \"1105\", \"name\": \"...\", \"type\": \"asset\"}}`.\n"
-                    f"Always ensure Debit == Credit. Respond clearly in {lang_name}."
+                    f"If the user asks to record journals, delete a journal, add an account, read/write/edit/append a workspace file, or export Excel, output ONE ```json ... ``` block containing a JSON array of actions, e.g.:\n"
+                    f"```json\n[\n"
+                    f"  {{\"action\": \"add_journal\", \"entry_date\": \"YYYY-MM-DD\", \"journal_type\": \"sales\", \"ref_no\": \"\", \"description\": \"Penjualan beras\", \"lines\": [{{\"account_code\": \"1-101\", \"debit\": 10000, \"credit\": 0}}, {{\"account_code\": \"4-101\", \"debit\": 0, \"credit\": 10000}}]}},\n"
+                    f"  {{\"action\": \"read_file\", \"path\": \"notes.txt\"}},\n"
+                    f"  {{\"action\": \"write_file\", \"path\": \"laporan.md\", \"content\": \"...\"}},\n"
+                    f"  {{\"action\": \"append_file\", \"path\": \"laporan.md\", \"content\": \"...\"}},\n"
+                    f"  {{\"action\": \"edit_file\", \"path\": \"laporan.md\", \"target\": \"old\", \"replacement\": \"new\"}},\n"
+                    f"  {{\"action\": \"export_excel\", \"path\": \"accounting_export.xlsx\"}}\n"
+                    f"]\n```\n"
+                    f"Always ensure Debit == Credit in every journal. Respond clearly in {lang_name}."
                 )
                 ctx_msg = (
+                    f"Workspace files: {', '.join(ws_files)}\n"
                     f"Recent Journals ({len(journals)}): {json.dumps(journals[:10], ensure_ascii=False)}\n"
                     f"Financial Summary: {json.dumps(reports, ensure_ascii=False)[:2500]}"
                 )
@@ -157,39 +169,78 @@ def handle_request(
                         messages.append({"role": h["role"], "content": str(h["content"])[:1800]})
                 messages.append({"role": "user", "content": prompt})
 
-                payload = {"model": model_name, "messages": messages, "temperature": 0.2, "max_tokens": 1400}
-                req = urllib.request.Request(
-                    f"{base_url}/v1/chat/completions",
-                    data=json.dumps(payload).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                with urllib.request.urlopen(req, timeout=90) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                    reply = data["choices"][0]["message"]["content"]
+                def _call_llm(msgs):
+                    payload = {"model": model_name, "messages": msgs, "temperature": 0.2, "max_tokens": 1600}
+                    req = urllib.request.Request(
+                        f"{base_url}/v1/chat/completions",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=90) as resp:
+                        d = json.loads(resp.read().decode("utf-8"))
+                        return d["choices"][0]["message"]["content"]
 
+                def _extract_actions(text: str):
+                    acts = []
+                    blocks = re.findall(r"```(?:json)?\s*([\s\S]*?)```", text, re.IGNORECASE)
+                    if not blocks:
+                        blocks = [text]
+                    dec = json.JSONDecoder()
+                    for blk in blocks:
+                        s = blk.strip()
+                        pos = 0
+                        while pos < len(s):
+                            while pos < len(s) and s[pos] not in "{[":
+                                pos += 1
+                            if pos >= len(s):
+                                break
+                            try:
+                                obj, end = dec.raw_decode(s, pos)
+                                pos = end
+                                if isinstance(obj, list):
+                                    acts.extend(x for x in obj if isinstance(x, dict))
+                                elif isinstance(obj, dict):
+                                    acts.append(obj)
+                            except Exception:
+                                pos += 1
+                    return acts
+
+                reply = _call_llm(messages)
+                actions = _extract_actions(reply)
                 mutated = False
-                action_note = ""
-                jm = re.search(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", reply, re.IGNORECASE)
-                if jm:
+                notes = []
+                read_contents = []
+
+                for act in actions:
+                    aname = act.get("action")
                     try:
-                        act = json.loads(jm.group(1))
-                        aname = act.get("action")
                         if aname == "add_journal":
+                            raw_lines = list(act.get("lines") or [])
+                            tot_d = sum(float(l.get("debit") or 0) for l in raw_lines)
+                            tot_c = sum(float(l.get("credit") or 0) for l in raw_lines)
+                            diff = round(tot_d - tot_c, 2)
+                            if abs(diff) > 0.01:
+                                raw_lines.append({
+                                    "account_code": "1-101",
+                                    "debit": abs(diff) if diff < 0 else 0,
+                                    "credit": diff if diff > 0 else 0,
+                                    "memo": "Auto-balanced Cash",
+                                })
                             entry = ledger_db.create_journal_entry(
                                 ws,
                                 entry_date=str(act.get("entry_date", "")),
                                 description=str(act.get("description", "AI Journal")),
-                                lines=act.get("lines", []),
+                                lines=raw_lines,
                                 journal_type=str(act.get("journal_type", "general")),
                                 ref_no=str(act.get("ref_no", "")),
                             )
                             mutated = True
-                            action_note = f"✓ Posted Journal #{entry.get('id')}"
+                            notes.append(f"✓ Posted Journal #{entry.get('id')} ({entry.get('description')})")
                         elif aname == "delete_journal":
                             ok = ledger_db.delete_journal_entry(ws, int(act.get("entry_id", 0) or 0))
-                            mutated = ok
-                            action_note = "✓ Journal deleted" if ok else "Journal not found"
+                            mutated = mutated or ok
+                            notes.append("✓ Journal deleted" if ok else "Journal not found")
                         elif aname == "add_account":
                             acc = ledger_db.add_account(
                                 ws,
@@ -198,10 +249,64 @@ def handle_request(
                                 acc_type=str(act.get("type", "")),
                             )
                             mutated = True
-                            action_note = f"✓ Account {acc.get('code')} added"
+                            notes.append(f"✓ Account {acc.get('code')} added")
+                        elif aname == "read_file":
+                            rel = str(act.get("path", "")).strip()
+                            tp = (ws / rel).resolve()
+                            tp.relative_to(ws)
+                            if tp.exists() and tp.is_file():
+                                read_contents.append(f"[File: {rel}]\n{tp.read_text(encoding='utf-8', errors='replace')[:4000]}")
+                                notes.append(f"✓ Read {rel}")
+                        elif aname in ("write_file", "append_file", "edit_file"):
+                            rel = str(act.get("path", "")).strip()
+                            tp = (ws / rel).resolve()
+                            tp.relative_to(ws)
+                            tp.parent.mkdir(parents=True, exist_ok=True)
+                            if aname == "write_file":
+                                tp.write_text(str(act.get("content", "")), encoding="utf-8")
+                                notes.append(f"✓ Wrote {rel}")
+                            elif aname == "append_file":
+                                prev = tp.read_text(encoding="utf-8", errors="replace") if tp.exists() else ""
+                                tp.write_text(prev + ("\n" if prev and not prev.endswith("\n") else "") + str(act.get("content", "")), encoding="utf-8")
+                                notes.append(f"✓ Appended to {rel}")
+                            elif aname == "edit_file":
+                                prev = tp.read_text(encoding="utf-8", errors="replace")
+                                tgt = str(act.get("target", ""))
+                                if tgt in prev:
+                                    tp.write_text(prev.replace(tgt, str(act.get("replacement", "")), 1), encoding="utf-8")
+                                    notes.append(f"✓ Edited {rel}")
+                                else:
+                                    notes.append(f"Target not found in {rel}")
+                        elif aname == "export_excel":
+                            rel = str(act.get("path", "accounting_export.xlsx")).strip() or "accounting_export.xlsx"
+                            tp = (ws / rel).resolve()
+                            tp.relative_to(ws)
+                            tp.parent.mkdir(parents=True, exist_ok=True)
+                            tp.write_bytes(excel_io.export_accounting_workbook(ws))
+                            notes.append(f"✓ Exported Excel to {rel}")
                     except Exception as act_exc:
-                        action_note = f"Action error: {act_exc}"
+                        notes.append(f"Action error ({aname}): {act_exc}")
 
+                if read_contents and not mutated:
+                    # Second pass with file contents so AI can summarize or post journals from the file
+                    follow_msgs = messages + [
+                        {"role": "assistant", "content": reply},
+                        {"role": "user", "content": "File contents loaded:\n\n" + "\n\n".join(read_contents) + "\n\nNow complete the user's request based on these file contents."},
+                    ]
+                    reply = _call_llm(follow_msgs)
+                    for act2 in _extract_actions(reply):
+                        if act2.get("action") == "add_journal":
+                            raw_lines = list(act2.get("lines") or [])
+                            tot_d = sum(float(l.get("debit") or 0) for l in raw_lines)
+                            tot_c = sum(float(l.get("credit") or 0) for l in raw_lines)
+                            diff = round(tot_d - tot_c, 2)
+                            if abs(diff) > 0.01:
+                                raw_lines.append({"account_code": "1-101", "debit": abs(diff) if diff < 0 else 0, "credit": diff if diff > 0 else 0, "memo": "Auto-balanced Cash"})
+                            entry = ledger_db.create_journal_entry(ws, entry_date=str(act2.get("entry_date", "")), description=str(act2.get("description", "AI Journal")), lines=raw_lines, journal_type=str(act2.get("journal_type", "general")), ref_no=str(act2.get("ref_no", "")))
+                            mutated = True
+                            notes.append(f"✓ Posted Journal #{entry.get('id')} ({entry.get('description')})")
+
+                action_note = " | ".join(notes)
                 return 200, {"ok": True, "reply": reply, "mutated": mutated, "action_note": action_note}
             except Exception as exc:
                 return 500, {"error": f"Accounting AI error: {exc}"}

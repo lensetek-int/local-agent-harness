@@ -882,9 +882,37 @@ class WebUIBackendState:
                             j["downloaded_mb"] = sz_mb
                             j["total_mb"] = sz_mb
                         j["message"] = f"Downloaded {safe_name} successfully."
-                        if auto_switch:
+                        extra_loras = list(j.get("extra_loras") or [])
+                        activated_loras = []
+                        if extra_loras:
+                            loras_dir = config.REPO_ROOT / "loras"
+                            loras_dir.mkdir(parents=True, exist_ok=True)
+                            for l_rel in extra_loras:
+                                l_clean = str(l_rel).strip().lstrip("/")
+                                l_name = Path(l_clean).name
+                                if not l_name.lower().endswith(".gguf"):
+                                    continue
+                                l_out = loras_dir / l_name
+                                l_url = f"https://huggingface.co/{j['repo_id']}/resolve/main/{urllib.parse.quote(l_clean)}"
+                                try:
+                                    j["message"] = f"Downloading LoRA {l_name}..."
+                                    ok_l, _, l_final = hf_hub.download_file_parallel(l_url, l_out)
+                                    if ok_l and l_final and l_final.exists():
+                                        activated_loras.append({"path": str(l_final), "scale": 1.0})
+                                except Exception:
+                                    pass
+                        if j.get("is_lora"):
+                            cur_loras = config.get_active_loras()
+                            if not any(x.get("path") == str(final_path) for x in cur_loras):
+                                cur_loras.append({"path": str(final_path), "scale": 1.0})
+                            config.set_active_loras(cur_loras)
+                            j["message"] = f"Downloaded & activated LoRA {safe_name}."
+                        elif auto_switch:
                             self.model_name = str(final_path)
                             self.agent.model_name = final_path.name
+                            if activated_loras:
+                                config.set_active_loras(activated_loras)
+                                j["message"] = f"Downloaded {safe_name} + {len(activated_loras)} LoRA(s)."
                     elif intent == "pause":
                         j["status"] = "paused"
                         j["message"] = f"Paused {safe_name} ({j.get('progress_pct', 0)}%)"
@@ -917,8 +945,8 @@ class WebUIBackendState:
 
         threading.Thread(target=_dl_worker, daemon=True).start()
 
-    def start_hf_download(self, repo_id: str, filename: str, auto_switch: bool = True) -> str:
-        """Start an asynchronous GGUF download from Hugging Face into REPO_ROOT/models/."""
+    def start_hf_download(self, repo_id: str, filename: str, auto_switch: bool = True, is_lora: bool = False, extra_loras: Optional[List[str]] = None) -> str:
+        """Start an asynchronous GGUF download from Hugging Face into REPO_ROOT/models/ (or loras/)."""
         if hf_hub is None:
             raise RuntimeError("hf_hub module is not available.")
 
@@ -928,9 +956,9 @@ class WebUIBackendState:
         if not safe_name.lower().endswith(".gguf"):
             raise ValueError("Only .gguf model files are supported.")
 
-        models_dir = config.REPO_ROOT / "models"
-        models_dir.mkdir(parents=True, exist_ok=True)
-        out_file = models_dir / safe_name
+        target_dir = config.REPO_ROOT / ("loras" if is_lora else "models")
+        target_dir.mkdir(parents=True, exist_ok=True)
+        out_file = target_dir / safe_name
         url = f"https://huggingface.co/{clean_repo}/resolve/main/{urllib.parse.quote(clean_file)}"
 
         job_id = "dl_" + uuid.uuid4().hex[:10]
@@ -945,6 +973,8 @@ class WebUIBackendState:
                 "url": url,
                 "out_file": str(out_file),
                 "auto_switch": auto_switch,
+                "is_lora": bool(is_lora),
+                "extra_loras": list(extra_loras or []),
                 "cancel_event": threading.Event(),
                 "action_intent": None,
                 "status": "downloading",
@@ -1306,6 +1336,15 @@ def make_handler(state: WebUIBackendState):
                 self._send_json({"messages": msgs, "session": active_sess})
                 return
 
+            if path == "/api/sessions/export":
+                sid = (qs.get("id") or [""])[0].strip()
+                s_data = state.session_mgr.load_session(sid) if sid else state.session_mgr.get_active_session(workspace=str(state.workspace_root))
+                if not s_data:
+                    self._send_json({"error": "Session not found"}, 404)
+                    return
+                self._send_json({"ok": True, "session": s_data})
+                return
+
             if path == "/api/events":
                 job_id = (qs.get("job_id") or [""])[0]
                 after = int((qs.get("after") or ["0"])[0])
@@ -1535,11 +1574,13 @@ def make_handler(state: WebUIBackendState):
                 repo_id = str(body.get("repo_id", "")).strip()
                 filename = str(body.get("filename", "")).strip()
                 auto_switch = bool(body.get("auto_switch", True))
+                is_lora = bool(body.get("is_lora", False))
+                extra_loras = body.get("extra_loras") or []
                 if not repo_id or not filename:
                     self._send_json({"error": "Missing repo_id or filename"}, 400)
                     return
                 try:
-                    jid = state.start_hf_download(repo_id, filename, auto_switch=auto_switch)
+                    jid = state.start_hf_download(repo_id, filename, auto_switch=auto_switch, is_lora=is_lora, extra_loras=extra_loras)
                     self._send_json({"ok": True, "job_id": jid})
                 except Exception as exc:
                     self._send_json({"error": str(exc)}, 400)
@@ -1908,6 +1949,29 @@ def make_handler(state: WebUIBackendState):
                     "messages": updated.get("messages", []),
                     "state": state.get_state_payload(),
                 })
+                return
+
+            if path == "/api/sessions/rename":
+                sid = str(body.get("session_id", "")).strip()
+                new_name = str(body.get("name", "")).strip()
+                if not sid or not new_name:
+                    self._send_json({"error": "Missing session_id or name"}, 400)
+                    return
+                ok, msg = state.session_mgr.rename_session(sid, new_name)
+                self._send_json({"ok": ok, "message": msg, "state": state.get_state_payload()}, status=200 if ok else 400)
+                return
+
+            if path == "/api/sessions/delete":
+                sid = str(body.get("session_id", "")).strip()
+                if not sid:
+                    self._send_json({"error": "Missing session_id"}, 400)
+                    return
+                ok, msg = state.session_mgr.delete_session(sid)
+                if ok and state.loaded_session_id == sid:
+                    act_s = state.session_mgr.get_active_session(workspace=str(state.workspace_root))
+                    state.loaded_session_id = act_s.get("id")
+                    state.agent.load_session(act_s)
+                self._send_json({"ok": ok, "message": msg, "state": state.get_state_payload()}, status=200 if ok else 400)
                 return
 
             if path == "/api/shutdown":

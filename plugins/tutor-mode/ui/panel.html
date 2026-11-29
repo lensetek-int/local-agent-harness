@@ -45,7 +45,7 @@
     .tab-btn.active { background: var(--accent-soft); color: var(--accent); }
     .panel { flex: 1; overflow-y: auto; padding: 14px; display: none; }
     .panel.active { display: flex; flex-direction: column; gap: 12px; }
-    .content-box { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px; font-size: 13px; line-height: 1.65; white-space: pre-wrap; }
+    .content-box { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px; font-size: 13px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
     .mindmap-wrap { flex: 1; min-height: 360px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; position: relative; overflow: hidden; touch-action: none; }
     .mindmap-toolbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
     .mindmap-node-bar { padding: 8px 12px; border-radius: 8px; background: var(--accent-soft); border: 1px solid rgba(37,99,235,0.25); display: none; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
@@ -54,7 +54,26 @@
     .quiz-opt:hover { border-color: var(--accent); }
     .quiz-opt.correct { background: var(--success-soft); border-color: var(--success); color: var(--success); font-weight: 600; }
     .quiz-opt.wrong { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
-    .flashcard { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px; min-height: 130px; cursor: pointer; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; gap: 8px; }
+    .flashcard { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px; min-height: 130px; cursor: pointer; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; gap: 8px; position: relative; transition: transform 0.15s, border-color 0.15s; }
+    .flashcard:hover { border-color: var(--accent); }
+    .fc-menu-btn { position: absolute; top: 8px; right: 8px; width: 26px; height: 26px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer; font-size: 15px; display: flex; align-items: center; justify-content: center; }
+    .fc-menu-btn:hover { background: var(--subtle); color: var(--text); border-color: var(--border); }
+    .fc-menu { position: absolute; top: 36px; right: 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.14); padding: 4px; z-index: 30; display: none; min-width: 145px; }
+    .fc-menu.open { display: block; }
+    .fc-menu-item { width: 100%; text-align: left; padding: 6px 10px; border: none; border-radius: 6px; background: transparent; color: var(--text); font-size: 12px; cursor: pointer; font-weight: 500; }
+    .fc-menu-item:hover { background: var(--accent-soft); color: var(--accent); }
+    .slide-stage { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 30px 36px; min-height: 330px; display: flex; flex-direction: column; justify-content: space-between; gap: 14px; box-shadow: 0 10px 30px rgba(15,23,42,0.08); position: relative; overflow: hidden; transition: all 0.2s; }
+    .slide-stage::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 5px; background: var(--sl-accent, #2563EB); }
+    .slide-stage.theme-indigo { --sl-accent: linear-gradient(90deg,#2563EB,#7C3AED); --sl-bg: linear-gradient(135deg,#FFFFFF 0%,#EFF6FF 100%); --sl-fg: #0F172A; --sl-sub: #475569; --sl-card: rgba(37,99,235,0.06); }
+    .slide-stage.theme-midnight { --sl-accent: linear-gradient(90deg,#38BDF8,#818CF8); --sl-bg: linear-gradient(135deg,#0F172A 0%,#1E1B4B 100%); --sl-fg: #F8FAFC; --sl-sub: #CBD5E1; --sl-card: rgba(255,255,255,0.07); }
+    .slide-stage.theme-emerald { --sl-accent: linear-gradient(90deg,#059669,#0D9488); --sl-bg: linear-gradient(135deg,#FFFFFF 0%,#ECFDF5 100%); --sl-fg: #064E3B; --sl-sub: #334155; --sl-card: rgba(5,150,105,0.07); }
+    .slide-stage.theme-sunset { --sl-accent: linear-gradient(90deg,#EA580C,#DB2777); --sl-bg: linear-gradient(135deg,#FFFBF5 0%,#FFF1F2 100%); --sl-fg: #1E293B; --sl-sub: #475569; --sl-card: rgba(234,88,12,0.07); }
+    .slide-stage.styled { background: var(--sl-bg); color: var(--sl-fg); border-color: transparent; }
+    .slide-bullets { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; list-style: none; padding: 0; margin: 4px 0; }
+    .slide-bullet-card { background: var(--sl-card, var(--subtle)); border-left: 3px solid #2563EB; border-radius: 8px; padding: 10px 12px; font-size: 13.5px; line-height: 1.45; }
+    .slide-thumbs { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
+    .slide-thumb { min-width: 130px; max-width: 150px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); cursor: pointer; font-size: 11px; text-align: left; flex-shrink: 0; }
+    .slide-thumb.active { border-color: var(--accent); background: var(--accent-soft); }
   </style>
 </head>
 <body>
@@ -82,6 +101,7 @@
         <button class="tab-btn" data-t="mindmap">🧠 Mindmap</button>
         <button class="tab-btn" data-t="quiz">📝 Quiz</button>
         <button class="tab-btn" data-t="flashcards">🗂 Flashcards</button>
+        <button class="tab-btn" data-t="slides">📽️ Slides</button>
       </div>
 
       <div class="panel active" id="p-study">
@@ -130,18 +150,67 @@
 
       <div class="panel" id="p-quiz">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-          <span style="font-size:13px;font-weight:600;">Active Recall Quiz</span>
-          <button class="btn btn-primary" id="btnGenQuiz">⚡ Generate Quiz (3)</button>
+          <span style="font-size:13px;font-weight:600;">Active Recall Quiz (<span id="quizCountBadge">0</span>)</span>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <select id="selQuizCount" style="width:auto;padding:4px 8px;">
+              <option value="3" selected>3 Questions</option>
+              <option value="5">5 Questions</option>
+              <option value="8">8 Questions</option>
+            </select>
+            <button class="btn btn-primary" id="btnGenQuiz">⚡ Generate Quiz</button>
+          </div>
         </div>
         <div id="quizList" style="display:flex;flex-direction:column;gap:10px;"></div>
       </div>
 
       <div class="panel" id="p-flashcards">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-          <span style="font-size:13px;font-weight:600;">Concept Flashcards (Click card to flip)</span>
-          <button class="btn btn-primary" id="btnGenCards">⚡ Generate Flashcards (5)</button>
+          <span style="font-size:13px;font-weight:600;">Concept Flashcards (<span id="fcCountBadge">0</span>) · Click card to flip</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <button class="btn" id="btnFcZoomOut" title="Zoom Out Flashcards">🔍-</button>
+            <span id="fcZoomLbl" style="font-size:11.5px;min-width:40px;text-align:center;color:var(--muted);">100%</span>
+            <button class="btn" id="btnFcZoomIn" title="Zoom In Flashcards">🔍+</button>
+            <select id="selFcCount" style="width:auto;padding:4px 8px;">
+              <option value="5" selected>5 Cards</option>
+              <option value="8">8 Cards</option>
+              <option value="12">12 Cards</option>
+            </select>
+            <button class="btn btn-primary" id="btnGenCards">⚡ Generate Flashcards</button>
+          </div>
         </div>
         <div id="cardsGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;"></div>
+      </div>
+
+      <div class="panel" id="p-slides">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <span style="font-size:13px;font-weight:600;">Presentation Slides Deck</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <select id="selSlideTheme" style="width:auto;padding:4px 8px;" title="Slide Visual Theme">
+              <option value="indigo" selected>🎨 Indigo Modern</option>
+              <option value="midnight">🌙 Midnight Dark</option>
+              <option value="emerald">🌿 Emerald Clean</option>
+              <option value="sunset">🌅 Warm Sunset</option>
+            </select>
+            <select id="selSlideCount" style="width:auto;padding:4px 8px;">
+              <option value="5">5 Slides</option>
+              <option value="6" selected>6 Slides</option>
+              <option value="8">8 Slides</option>
+              <option value="10">10 Slides</option>
+            </select>
+            <button class="btn btn-primary" id="btnGenSlides">⚡ Generate Slides</button>
+            <button class="btn" id="btnPresentSlides" title="Fullscreen Present">🖥️ Present</button>
+            <button class="btn" id="btnExportSlidesPdf">📄 Export PDF</button>
+          </div>
+        </div>
+        <div class="slide-stage" id="slideStage">
+          <div style="color:var(--muted);font-size:13px;">No presentation slides yet. Click "⚡ Generate Slides" to build a deck for this chapter.</div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <button class="btn" id="btnSlidePrev">◀ Prev</button>
+          <span id="slidePager" style="font-size:12px;font-weight:600;color:var(--muted);">0 / 0</span>
+          <button class="btn" id="btnSlideNext">Next ▶</button>
+        </div>
+        <div class="slide-thumbs" id="slideThumbs"></div>
       </div>
     </main>
   </div>
@@ -222,9 +291,12 @@
       $('selMastery').value = activeChapter.status || 'belum';
       $('chText').textContent = activeChapter.content;
       currentTree = activeChapter.mindmap ? activeChapter.mindmap.tree : null;
+      currentSlides = (activeChapter.slides && activeChapter.slides.slides) ? activeChapter.slides.slides : [];
+      activeSlideIdx = 0;
       renderMindmap();
       renderQuizzes(activeChapter.quizzes || []);
       renderFlashcards(activeChapter.flashcards || []);
+      renderSlides();
       selectBook(activeChapter.book_id);
     }
 
@@ -240,7 +312,7 @@
       const snippet = activeChapter.content.slice(0, 1800);
       window.parent.postMessage({
         type: 'send_prompt',
-        prompt: `Act as my structured study tutor. Explain "${activeChapter.title}" step by step with clear analogies, then ask me 1 check-for-understanding question.\n\nMaterial:\n${snippet}`
+        prompt: `Act as my structured study tutor. Explain "${activeChapter.title}" step by step with clear analogies.\n\nAt the end of your explanation, ALWAYS provide a "Recommended Follow-up Questions" section with 3 numbered, thought-provoking questions I can ask next to explore this topic deeper.\n\nMaterial:\n${snippet}`
       }, '*');
     };
 
@@ -422,6 +494,8 @@
 
     // Quiz
     function renderQuizzes(quizzes) {
+      $('quizCountBadge').textContent = String(quizzes.length);
+      $('btnGenQuiz').textContent = quizzes.length ? '⚡ + Generate More Quiz' : '⚡ Generate Quiz';
       const box = $('quizList');
       box.innerHTML = quizzes.length ? '' : '<div style="font-size:12.5px;color:var(--muted);">No quizzes yet. Click "⚡ Generate Quiz".</div>';
       quizzes.forEach((q, idx) => {
@@ -459,27 +533,74 @@
 
     $('btnGenQuiz').onclick = async () => {
       if (!activeChapter) return notify('Select a chapter first');
+      const cnt = parseInt($('selQuizCount').value || '3', 10);
       $('btnGenQuiz').disabled = true; $('btnGenQuiz').textContent = 'Generating...';
       try {
-        const r = await fetch(API + '/quiz/generate', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ chapter_id: activeChapter.id, count: 3 }) });
+        const r = await fetch(API + '/quiz/generate', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ chapter_id: activeChapter.id, count: cnt }) });
         const d = await r.json();
         if (!d.ok) throw new Error(d.error || 'Failed');
         await selectChapter(activeChapter.id);
-        notify('Quiz generated!');
+        notify(`Generated ${cnt} quiz question(s)!`);
       } catch (e) { notify(e.message); }
-      finally { $('btnGenQuiz').disabled = false; $('btnGenQuiz').textContent = '⚡ Generate Quiz (3)'; }
+      finally {
+        $('btnGenQuiz').disabled = false;
+        $('btnGenQuiz').textContent = (activeChapter && activeChapter.quizzes && activeChapter.quizzes.length) ? '⚡ + Generate More Quiz' : '⚡ Generate Quiz';
+      }
     };
 
-    // Flashcards
+    // Flashcards (Zoom In/Out + 3-dot Explain More + Multi-Generate)
+    let fcZoom = 1.0;
+    function applyFlashcardZoom() {
+      const grid = $('cardsGrid');
+      const minW = Math.round(230 * fcZoom);
+      grid.style.gridTemplateColumns = `repeat(auto-fill, minmax(${minW}px, 1fr))`;
+      $('fcZoomLbl').textContent = `${Math.round(fcZoom * 100)}%`;
+      if (activeChapter) renderFlashcards(activeChapter.flashcards || []);
+    }
+    $('btnFcZoomIn').onclick = () => { fcZoom = Math.min(1.8, +(fcZoom + 0.15).toFixed(2)); applyFlashcardZoom(); };
+    $('btnFcZoomOut').onclick = () => { fcZoom = Math.max(0.75, +(fcZoom - 0.15).toFixed(2)); applyFlashcardZoom(); };
+
+    document.addEventListener('click', () => {
+      document.querySelectorAll('.fc-menu.open').forEach((m) => m.classList.remove('open'));
+    });
+
     function renderFlashcards(cards) {
+      $('fcCountBadge').textContent = String(cards.length);
+      $('btnGenCards').textContent = cards.length ? '⚡ + Generate More Cards' : '⚡ Generate Flashcards';
       const grid = $('cardsGrid');
       grid.innerHTML = cards.length ? '' : '<div style="font-size:12.5px;color:var(--muted);">No flashcards yet. Click "⚡ Generate Flashcards".</div>';
+      const minH = Math.round(135 * fcZoom);
+      const pad = Math.round(20 * fcZoom);
+      const textSz = Math.round(13.5 * fcZoom);
+      const badgeSz = Math.max(10, Math.round(11 * fcZoom));
       cards.forEach((c) => {
         const el = document.createElement('div');
         el.className = 'flashcard';
+        el.style.minHeight = `${minH}px`;
+        el.style.padding = `${pad}px`;
         let flipped = false;
         const draw = () => {
-          el.innerHTML = `<span class="badge">${flipped ? 'Answer' : 'Concept'}</span><div style="font-size:13px;font-weight:${flipped ? '400' : '600'};">${esc(flipped ? c.back : c.front)}</div>`;
+          const btnHtml = flipped
+            ? `<button class="btn fc-explain-btn" type="button" style="margin-top:6px;padding:3px 10px;font-size:${Math.max(10.5, Math.round(11 * fcZoom))}px;">Explain More</button>`
+            : '';
+          el.innerHTML = `
+            <span class="badge" style="font-size:${badgeSz}px;">${flipped ? 'Answer' : 'Concept'}</span>
+            <div style="font-size:${textSz}px;line-height:1.45;font-weight:${flipped ? '400' : '600'};">${esc(flipped ? c.back : c.front)}</div>
+            ${btnHtml}
+          `;
+          const exBtn = el.querySelector('.fc-explain-btn');
+          if (exBtn) {
+            exBtn.onclick = (e) => {
+              e.stopPropagation();
+              const chTitle = activeChapter ? activeChapter.title : '';
+              const chPath = (activeChapter && activeChapter.md_path) ? activeChapter.md_path : '';
+              const chSnippet = (activeChapter && activeChapter.content) ? activeChapter.content.slice(0, 3500) : '';
+              window.parent.postMessage({
+                type: 'send_prompt',
+                prompt: `Explain this flashcard concept in detail with clear examples using ONLY the Chapter Material below (do NOT call read_file or search for files).\n\nAt the end of your explanation, ALWAYS include a "Recommended Follow-up Questions" section with 3 numbered next-step questions so I can continue learning deeper about this topic.\n\nChapter: ${chTitle}\nConcept: ${c.front}\nSummary Answer: ${c.back}\n\nChapter Material:\n${chSnippet}`
+              }, '*');
+            };
+          }
         };
         el.onclick = () => { flipped = !flipped; draw(); };
         draw();
@@ -489,15 +610,128 @@
 
     $('btnGenCards').onclick = async () => {
       if (!activeChapter) return notify('Select a chapter first');
+      const cnt = parseInt($('selFcCount').value || '5', 10);
       $('btnGenCards').disabled = true; $('btnGenCards').textContent = 'Generating...';
       try {
-        const r = await fetch(API + '/flashcards/generate', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ chapter_id: activeChapter.id, count: 5 }) });
+        const r = await fetch(API + '/flashcards/generate', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ chapter_id: activeChapter.id, count: cnt }) });
         const d = await r.json();
         if (!d.ok) throw new Error(d.error || 'Failed');
         await selectChapter(activeChapter.id);
-        notify('Flashcards generated!');
+        notify(`Generated ${cnt} new flashcard(s)!`);
       } catch (e) { notify(e.message); }
-      finally { $('btnGenCards').disabled = false; $('btnGenCards').textContent = '⚡ Generate Flashcards (5)'; }
+      finally {
+        $('btnGenCards').disabled = false;
+        $('btnGenCards').textContent = (activeChapter && activeChapter.flashcards && activeChapter.flashcards.length) ? '⚡ + Generate More Cards' : '⚡ Generate Flashcards';
+      }
+    };
+
+    // Presentation Slides + Themes + Fullscreen Present + Export to PDF
+    let currentSlides = [], activeSlideIdx = 0;
+    function getSlideTheme() { return $('selSlideTheme') ? $('selSlideTheme').value : 'indigo'; }
+    function renderSlides() {
+      const stage = $('slideStage');
+      const thumbs = $('slideThumbs');
+      const pager = $('slidePager');
+      const theme = getSlideTheme();
+      stage.className = 'slide-stage' + (currentSlides.length ? ` styled theme-${theme}` : '');
+      if (!currentSlides.length) {
+        stage.innerHTML = '<div style="color:var(--muted);font-size:13px;">No presentation slides yet. Click "⚡ Generate Slides" to build a deck for this chapter.</div>';
+        thumbs.innerHTML = '';
+        pager.textContent = '0 / 0';
+        return;
+      }
+      activeSlideIdx = Math.max(0, Math.min(currentSlides.length - 1, activeSlideIdx));
+      const s = currentSlides[activeSlideIdx];
+      const isCover = activeSlideIdx === 0;
+      pager.textContent = `${activeSlideIdx + 1} / ${currentSlides.length}`;
+      stage.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;font-weight:700;opacity:0.75;text-transform:uppercase;letter-spacing:0.05em;">
+          <span>${esc(activeChapter ? activeChapter.title : 'Study Deck')}</span>
+          <span>Slide ${activeSlideIdx + 1} / ${currentSlides.length}</span>
+        </div>
+        <div style="flex:1;display:flex;flex-direction:column;justify-content:center;gap:12px;${isCover ? 'text-align:center;align-items:center;' : ''}">
+          <h2 style="font-size:${isCover ? '26px' : '22px'};line-height:1.25;font-weight:800;">${esc(s.title)}</h2>
+          ${s.subtitle ? `<div style="font-size:${isCover ? '15.5px' : '14px'};color:var(--sl-sub,var(--muted));font-weight:500;max-width:680px;">${esc(s.subtitle)}</div>` : ''}
+          <ul class="slide-bullets" style="${isCover ? 'text-align:left;width:100%;max-width:640px;' : ''}">
+            ${(s.bullets || []).map((b, bi) => `<li class="slide-bullet-card"><strong style="opacity:0.7;margin-right:4px;">0${bi + 1}.</strong> ${esc(b)}</li>`).join('')}
+          </ul>
+        </div>
+        ${s.speaker_notes ? `<div style="padding:8px 12px;border-radius:8px;background:var(--sl-card,var(--subtle));font-size:12px;color:var(--sl-sub,var(--muted));"><strong>Speaker Notes:</strong> ${esc(s.speaker_notes)}</div>` : ''}
+      `;
+      thumbs.innerHTML = '';
+      currentSlides.forEach((sl, i) => {
+        const th = document.createElement('button');
+        th.className = 'slide-thumb' + (i === activeSlideIdx ? ' active' : '');
+        th.innerHTML = `<div style="font-weight:700;color:var(--accent);margin-bottom:2px;">Slide ${i + 1}</div><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(sl.title)}</div>`;
+        th.onclick = () => { activeSlideIdx = i; renderSlides(); };
+        thumbs.appendChild(th);
+      });
+    }
+    $('selSlideTheme').onchange = renderSlides;
+    $('btnSlidePrev').onclick = () => { if (activeSlideIdx > 0) { activeSlideIdx--; renderSlides(); } };
+    $('btnSlideNext').onclick = () => { if (activeSlideIdx < currentSlides.length - 1) { activeSlideIdx++; renderSlides(); } };
+    $('btnPresentSlides').onclick = () => {
+      if (!currentSlides.length) return notify('Generate slides first');
+      if ($('slideStage').requestFullscreen) $('slideStage').requestFullscreen().catch(() => {});
+    };
+    document.addEventListener('keydown', (e) => {
+      if (!$('p-slides').classList.contains('active') || !currentSlides.length) return;
+      if (e.key === 'ArrowRight') $('btnSlideNext').click();
+      if (e.key === 'ArrowLeft') $('btnSlidePrev').click();
+    });
+
+    $('btnGenSlides').onclick = async () => {
+      if (!activeChapter) return notify('Select a chapter first');
+      const cnt = parseInt($('selSlideCount').value || '6', 10);
+      $('btnGenSlides').disabled = true; $('btnGenSlides').textContent = 'Generating...';
+      try {
+        const r = await fetch(API + '/slides/generate', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ chapter_id: activeChapter.id, count: cnt }) });
+        const d = await r.json();
+        if (!d.ok) throw new Error(d.error || 'Failed');
+        currentSlides = (d.deck && d.deck.slides) ? d.deck.slides : [];
+        activeSlideIdx = 0;
+        renderSlides();
+        notify('Presentation slides generated!');
+      } catch (e) { notify(e.message); }
+      finally { $('btnGenSlides').disabled = false; $('btnGenSlides').textContent = '⚡ Generate Slides'; }
+    };
+
+    $('btnExportSlidesPdf').onclick = () => {
+      if (!currentSlides.length) return notify('Generate slides first before exporting to PDF');
+      const deckTitle = activeChapter ? activeChapter.title : 'Presentation';
+      const theme = getSlideTheme();
+      const themeCss = {
+        indigo: 'background:linear-gradient(135deg,#FFFFFF 0%,#EFF6FF 100%);color:#0F172A;--ac:#2563EB;--card:rgba(37,99,235,0.06);--sub:#475569;',
+        midnight: 'background:linear-gradient(135deg,#0F172A 0%,#1E1B4B 100%);color:#F8FAFC;--ac:#38BDF8;--card:rgba(255,255,255,0.08);--sub:#CBD5E1;',
+        emerald: 'background:linear-gradient(135deg,#FFFFFF 0%,#ECFDF5 100%);color:#064E3B;--ac:#059669;--card:rgba(5,150,105,0.07);--sub:#334155;',
+        sunset: 'background:linear-gradient(135deg,#FFFBF5 0%,#FFF1F2 100%);color:#1E293B;--ac:#EA580C;--card:rgba(234,88,12,0.07);--sub:#475569;',
+      }[theme];
+      const slidesHtml = currentSlides.map((s, i) => `
+        <section class="print-slide">
+          <div class="slide-num">Slide ${i + 1} / ${currentSlides.length} · ${esc(deckTitle)}</div>
+          <h1>${esc(s.title)}</h1>
+          ${s.subtitle ? `<p class="sub">${esc(s.subtitle)}</p>` : ''}
+          <div class="bgrid">${(s.bullets || []).map((b, bi) => `<div class="bcard"><strong>0${bi + 1}.</strong> ${esc(b)}</div>`).join('')}</div>
+          ${s.speaker_notes ? `<div class="notes"><strong>Notes:</strong> ${esc(s.speaker_notes)}</div>` : ''}
+        </section>
+      `).join('');
+      const win = window.open('', '_blank', 'width=1024,height=720');
+      if (!win) return notify('Allow popups to export PDF');
+      win.document.write(`<!DOCTYPE html><html><head><title>${esc(deckTitle)} - Slides</title><style>
+        @page { size: landscape; margin: 10mm; }
+        * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; margin: 0; }
+        .print-slide { ${themeCss} page-break-after: always; border-top: 6px solid var(--ac); border-radius: 14px; padding: 36px 44px; min-height: 86vh; display: flex; flex-direction: column; justify-content: center; margin-bottom: 16px; }
+        .print-slide:last-child { page-break-after: auto; }
+        .slide-num { font-size: 12px; font-weight: 700; color: var(--ac); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 12px; }
+        h1 { font-size: 30px; margin: 0 0 8px; }
+        .sub { font-size: 16px; color: var(--sub); margin: 0 0 20px; }
+        .bgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+        .bcard { background: var(--card); border-left: 4px solid var(--ac); border-radius: 8px; padding: 12px 14px; font-size: 15px; line-height: 1.5; }
+        .notes { margin-top: 22px; padding: 10px 14px; background: var(--card); border-radius: 8px; font-size: 12.5px; color: var(--sub); }
+        @media print { .print-slide { min-height: 92vh; margin: 0; } }
+      </style></head><body>${slidesHtml}<script>setTimeout(() => { window.print(); }, 250);<\/script></body></html>`);
+      win.document.close();
     };
 
     loadBooks();

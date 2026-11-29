@@ -26,7 +26,15 @@ class LocalWorkspaceTools:
             self.safety_mode = mode
 
     def _resolve_path(self, raw_path: str) -> Path:
-        p = Path(raw_path.strip().strip('"').strip("'"))
+        cleaned = raw_path.strip().strip('"').strip("'")
+        # Recover accidental control chars from unescaped Windows paths in JSON (\t, \n, \r, \b, \f)
+        for ctrl, esc in (("\t", "\\t"), ("\n", "\\n"), ("\r", "\\r"), ("\b", "\\b"), ("\f", "\\f")):
+            if ctrl in cleaned:
+                cleaned = cleaned.replace(ctrl, esc)
+        cleaned = cleaned.replace("\\", "/")
+        if cleaned.startswith("./"):
+            cleaned = cleaned[2:]
+        p = Path(cleaned)
         if p.is_absolute():
             return p.resolve()
         return (self.workspace_root / p).resolve()
@@ -272,7 +280,25 @@ class LocalWorkspaceTools:
     def read_file(self, path: str, start_line: int = 1, end_line: int = 120) -> str:
         target = self._resolve_path(path)
         if not target.exists():
-            return f"Error: File '{path}' ({target}) tidak ditemukan."
+            # Smart fallback: search by filename inside active workspace if unique
+            fname = Path(path.replace("\\", "/")).name
+            matches = []
+            if fname and self.workspace_root.exists():
+                skip = {".git", "node_modules", "__pycache__", ".venv", "venv"}
+                for p in self.workspace_root.rglob(fname):
+                    if any(part in skip for part in p.parts):
+                        continue
+                    if p.is_file():
+                        matches.append(p)
+                    if len(matches) >= 5:
+                        break
+            if len(matches) == 1:
+                target = matches[0]
+            elif matches:
+                rels = ", ".join(str(m.relative_to(self.workspace_root)).replace("\\", "/") for m in matches)
+                return f"Error: File '{path}' ({target}) tidak ditemukan. Apakah maksud Anda salah satu dari: {rels}?"
+            else:
+                return f"Error: File '{path}' ({target}) tidak ditemukan."
         if not target.is_file():
             return f"Error: '{path}' bukan sebuah file."
 

@@ -104,11 +104,11 @@ def search_hf_gguf_models(query: str, limit: int = 10, fetch_sizes: bool = True)
 
 def list_hf_gguf_files(repo_id: str) -> list[dict]:
     """
-    Mengambil daftar file *.gguf dari repositori Hugging Face.
-    Mengembalikan: [{path, size, size_display}, ...]
+    Mengambil daftar file *.gguf dari repositori Hugging Face (termasuk LoRA/adapter).
+    Mengembalikan: [{path, size, size_display, is_lora}, ...]
     """
     clean_repo = repo_id.strip()
-    url = f"https://huggingface.co/api/models/{clean_repo}/tree/main"
+    url = f"https://huggingface.co/api/models/{clean_repo}/tree/main?recursive=true"
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
@@ -116,16 +116,19 @@ def list_hf_gguf_files(repo_id: str) -> list[dict]:
             gguf_files = []
             for item in data:
                 path = item.get("path", "")
-                if path.lower().endswith(".gguf") and not path.lower().startswith("mmproj-"):
+                low = path.lower()
+                if low.endswith(".gguf") and not low.startswith("mmproj-"):
                     sz = item.get("size", 0)
                     if sz > (1024 ** 3):
                         sz_disp = f"{sz / (1024 ** 3):.2f} GB"
                     else:
                         sz_disp = f"{sz / (1024 ** 2):.1f} MB"
+                    is_lora = ("lora" in low) or ("adapter" in low)
                     gguf_files.append({
                         "path": path,
                         "size": sz,
-                        "size_display": sz_disp
+                        "size_display": sz_disp,
+                        "is_lora": is_lora,
                     })
             return gguf_files
     except Exception as e:

@@ -86,6 +86,15 @@ def _init_schema(conn: sqlite3.Connection):
             updated_at TEXT NOT NULL,
             FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
         );
+
+        CREATE TABLE IF NOT EXISTS slides (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chapter_id INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            slides_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (chapter_id) REFERENCES chapters(id) ON DELETE CASCADE
+        );
         """
     )
     conn.commit()
@@ -103,13 +112,25 @@ def _extract_docx_text(file_path: Path) -> str:
     return "\n\n".join(paragraphs)
 
 
+def _clean_pdf_text(txt: str) -> str:
+    lines = []
+    for ln in (txt or "").splitlines():
+        cleaned = re.sub(r"[ \t]{2,}", " ", ln).strip()
+        # Repair punctuation glued to next word (without breaking decimals like 3.14)
+        cleaned = re.sub(r"([,;:!?])([A-Za-z])", r"\1 \2", cleaned)
+        cleaned = re.sub(r"([A-Za-z])\.([A-Z][a-z])", r"\1. \2", cleaned)
+        if cleaned:
+            lines.append(cleaned)
+    return "\n".join(lines).strip()
+
+
 def _extract_pdf_pages(file_path: Path) -> List[Tuple[int, str]]:
     pages: List[Tuple[int, str]] = []
     try:
-        from pypdf import PdfReader
-        reader = PdfReader(str(file_path))
-        for idx, page in enumerate(reader.pages, start=1):
-            txt = (page.extract_text() or "").strip()
+        import fitz  # PyMuPDF: far more accurate word spacing than pypdf plain mode
+        doc = fitz.open(str(file_path))
+        for idx, page in enumerate(doc, start=1):
+            txt = _clean_pdf_text(page.get_text("text", sort=True) or "")
             if txt:
                 pages.append((idx, txt))
         return pages
@@ -117,15 +138,30 @@ def _extract_pdf_pages(file_path: Path) -> List[Tuple[int, str]]:
         pass
 
     try:
-        import fitz  # PyMuPDF fallback if installed
-        doc = fitz.open(str(file_path))
-        for idx, page in enumerate(doc, start=1):
-            txt = (page.get_text() or "").strip()
+        import pdfplumber
+        with pdfplumber.open(str(file_path)) as pdf:
+            for idx, page in enumerate(pdf.pages, start=1):
+                txt = _clean_pdf_text(page.extract_text(x_tolerance=1.5, y_tolerance=3) or "")
+                if txt:
+                    pages.append((idx, txt))
+        return pages
+    except ImportError:
+        pass
+
+    try:
+        from pypdf import PdfReader
+        reader = PdfReader(str(file_path))
+        for idx, page in enumerate(reader.pages, start=1):
+            try:
+                raw_txt = page.extract_text(extraction_mode="layout") or ""
+            except Exception:
+                raw_txt = page.extract_text() or ""
+            txt = _clean_pdf_text(raw_txt)
             if txt:
                 pages.append((idx, txt))
         return pages
     except ImportError:
-        raise RuntimeError("PDF reader not available. Please install 'pypdf' (pip install pypdf) or reinstall plugin.")
+        raise RuntimeError("PDF reader not available. Please install 'pymupdf' or 'pypdf'.")
 
 
 def _segment_text_into_chapters(text: str) -> List[Tuple[str, str, str]]:
@@ -211,11 +247,19 @@ def ingest_book_file(workspace_root: Path, file_path: Path, custom_title: str = 
             (title, rel_path, total_pages, now_iso),
         )
         book_id = cur.lastrowid
+        book_slug = re.sub(r"[^a-z0-9_-]+", "_", title.lower()).strip("_") or f"book_{book_id}"
+        ch_md_dir = Path(workspace_root).resolve() / "study_materials" / book_slug
+        ch_md_dir.mkdir(parents=True, exist_ok=True)
         for idx, (c_title, c_content, p_range) in enumerate(chapters_data, start=1):
             cur.execute(
                 "INSERT INTO chapters (book_id, chapter_index, title, content, page_range) VALUES (?, ?, ?, ?, ?)",
                 (book_id, idx, c_title, c_content, p_range),
             )
+            try:
+                md_file = ch_md_dir / f"chapter_{idx:02d}.md"
+                md_file.write_text(f"# {c_title}\n\n{c_content}\n", encoding="utf-8")
+            except Exception:
+                pass
         conn.commit()
         return get_book_detail(workspace_root, book_id)
     finally:
@@ -267,6 +311,7 @@ def get_chapter_detail(workspace_root: Path, chapter_id: int) -> Optional[Dict[s
         quizzes = conn.execute("SELECT * FROM quizzes WHERE chapter_id = ? ORDER BY id DESC", (chapter_id,)).fetchall()
         cards = conn.execute("SELECT * FROM flashcards WHERE chapter_id = ? ORDER BY id DESC", (chapter_id,)).fetchall()
         mm = conn.execute("SELECT * FROM mindmaps WHERE chapter_id = ? ORDER BY id DESC LIMIT 1", (chapter_id,)).fetchone()
+        sl = conn.execute("SELECT * FROM slides WHERE chapter_id = ? ORDER BY id DESC LIMIT 1", (chapter_id,)).fetchone()
 
         q_list = []
         for q in quizzes:
@@ -285,10 +330,31 @@ def get_chapter_detail(workspace_root: Path, chapter_id: int) -> Optional[Dict[s
             except Exception:
                 mm_obj["tree"] = None
 
+        sl_obj = None
+        if sl:
+            sl_obj = dict(sl)
+            try:
+                sl_obj["slides"] = json.loads(sl_obj["slides_json"])
+            except Exception:
+                sl_obj["slides"] = []
+
         out = dict(ch)
+        book_row = conn.execute("SELECT title FROM books WHERE id = ?", (ch["book_id"],)).fetchone()
+        if book_row:
+            b_slug = re.sub(r"[^a-z0-9_-]+", "_", str(book_row["title"]).lower()).strip("_") or f"book_{ch['book_id']}"
+            rel_md = f"study_materials/{b_slug}/chapter_{int(ch['chapter_index']):02d}.md"
+            md_abs = Path(workspace_root).resolve() / rel_md
+            if not md_abs.exists():
+                try:
+                    md_abs.parent.mkdir(parents=True, exist_ok=True)
+                    md_abs.write_text(f"# {ch['title']}\n\n{ch['content']}\n", encoding="utf-8")
+                except Exception:
+                    pass
+            out["md_path"] = rel_md
         out["quizzes"] = q_list
         out["flashcards"] = [dict(c) for c in cards]
         out["mindmap"] = mm_obj
+        out["slides"] = sl_obj
         return out
     finally:
         conn.close()
@@ -336,7 +402,7 @@ def _call_local_llm(base_url: str, model_name: str, system_prompt: str, user_pro
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=90) as resp:
+    with urllib.request.urlopen(req, timeout=120) as resp:
         data = json.loads(resp.read().decode("utf-8"))
         return data["choices"][0]["message"]["content"]
 
@@ -448,18 +514,46 @@ def generate_quiz_for_chapter(
     if not ch:
         raise ValueError("Chapter not found")
 
+    existing_qs = [q["question"] for q in (ch.get("quizzes") or [])[:12]]
+    avoid_txt = ("\nAvoid repeating these existing questions:\n- " + "\n- ".join(existing_qs)) if existing_qs else ""
     excerpt = ch["content"][:4500]
     sys_p = (
-        f"You are a strict tutor. Generate {count} multiple-choice quiz questions strictly grounded in the provided study text. "
+        f"You are a strict tutor. Generate {count} deeper, non-duplicate multiple-choice quiz questions strictly grounded in the provided study text. "
         'Output ONLY a JSON array: [{"question": "...", "options": ["A...", "B...", "C...", "D..."], "correct_index": 0, "explanation": "..."}]. '
         + _lang_instruction(language)
     )
-    usr_p = f"Chapter: {ch['title']}\n\nText:\n{excerpt}"
+    usr_p = f"Chapter: {ch['title']}{avoid_txt}\n\nText:\n{excerpt}"
 
-    raw = _call_local_llm(llm_base_url, model_name, sys_p, usr_p)
-    items = _extract_json_block(raw)
-    if not isinstance(items, list) or not items:
-        raise ValueError("Model did not return valid quiz JSON list.")
+    items = None
+    try:
+        raw = _call_local_llm(llm_base_url, model_name, sys_p, usr_p)
+        parsed = _extract_json_block(raw)
+        if isinstance(parsed, dict):
+            for k in ("quizzes", "questions", "items", "data"):
+                if isinstance(parsed.get(k), list):
+                    parsed = parsed[k]
+                    break
+            else:
+                for v in parsed.values():
+                    if isinstance(v, list):
+                        parsed = v
+                        break
+        if isinstance(parsed, list) and parsed:
+            items = [x for x in parsed if isinstance(x, dict)]
+    except Exception:
+        items = None
+
+    if not items:
+        sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", ch["content"]) if len(s.strip()) > 30 and not s.strip().startswith("[Page")]
+        items = []
+        for s in sents[:count]:
+            short_s = s[:140] + ("..." if len(s) > 140 else "")
+            items.append({
+                "question": f"Which statement accurately reflects this concept from {ch['title']}?",
+                "options": [short_s, "None of the above concepts apply.", "This concept is unrelated to the chapter.", "Only applicable outside this topic."],
+                "correct_index": 0,
+                "explanation": short_s,
+            })
 
     now_iso = time.strftime("%Y-%m-%dT%H:%M:%S")
     conn = get_conn(workspace_root)
@@ -535,17 +629,42 @@ def generate_flashcards_for_chapter(
     if not ch:
         raise ValueError("Chapter not found")
 
+    existing_fc = [c["front"] for c in (ch.get("flashcards") or [])[:15]]
+    avoid_txt = ("\nAvoid repeating these existing concepts:\n- " + "\n- ".join(existing_fc)) if existing_fc else ""
     excerpt = ch["content"][:4500]
     sys_p = (
-        f"Extract {count} key study flashcards from the text. "
+        f"Extract {count} new, deeper key study flashcards from the text. "
         'Output ONLY a JSON array: [{"front": "Concept / Question", "back": "Concise accurate answer"}]. '
         + _lang_instruction(language)
     )
-    usr_p = f"Chapter: {ch['title']}\n\nText:\n{excerpt}"
-    raw = _call_local_llm(llm_base_url, model_name, sys_p, usr_p)
-    items = _extract_json_block(raw)
-    if not isinstance(items, list) or not items:
-        raise ValueError("Model did not return valid flashcards JSON list.")
+    usr_p = f"Chapter: {ch['title']}{avoid_txt}\n\nText:\n{excerpt}"
+    items = None
+    try:
+        raw = _call_local_llm(llm_base_url, model_name, sys_p, usr_p)
+        parsed = _extract_json_block(raw)
+        if isinstance(parsed, dict):
+            for k in ("flashcards", "cards", "items", "data"):
+                if isinstance(parsed.get(k), list):
+                    parsed = parsed[k]
+                    break
+            else:
+                for v in parsed.values():
+                    if isinstance(v, list):
+                        parsed = v
+                        break
+        if isinstance(parsed, list) and parsed:
+            items = [x for x in parsed if isinstance(x, dict)]
+    except Exception:
+        items = None
+
+    if not items:
+        lines = [ln.strip().lstrip("#*- ").strip() for ln in ch["content"].splitlines() if len(ln.strip()) > 16 and not ln.strip().startswith("[Page")]
+        items = []
+        for ln in lines[:count]:
+            parts = re.split(r"[:\-–]", ln, maxsplit=1)
+            fr = parts[0].strip()[:80] if len(parts) == 2 and len(parts[0].strip()) > 4 else ln[:60] + "..."
+            bk = parts[1].strip()[:220] if len(parts) == 2 and len(parts[1].strip()) > 4 else ln[:220]
+            items.append({"front": fr, "back": bk})
 
     now_iso = time.strftime("%Y-%m-%dT%H:%M:%S")
     conn = get_conn(workspace_root)
@@ -563,5 +682,66 @@ def generate_flashcards_for_chapter(
             saved.append({"id": cur.lastrowid, "chapter_id": chapter_id, "front": fr, "back": bk})
         conn.commit()
         return saved
+    finally:
+        conn.close()
+
+
+def generate_slides_for_chapter(
+    workspace_root: Path,
+    chapter_id: int,
+    llm_base_url: str,
+    model_name: str = "local-model",
+    count: int = 6,
+    language: str = "en",
+) -> Dict[str, Any]:
+    ch = get_chapter_detail(workspace_root, chapter_id)
+    if not ch:
+        raise ValueError("Chapter not found")
+
+    excerpt = ch["content"][:5000]
+    sys_p = (
+        f"You are an expert educator creating a {count}-slide presentation deck from the study text. "
+        'Output ONLY a JSON array of slides: [{"title": "Slide Title", "subtitle": "Key takeaway", "bullets": ["Point 1", "Point 2", "Point 3"], "speaker_notes": "Brief presenter explanation"}]. '
+        + _lang_instruction(language)
+    )
+    usr_p = f"Chapter: {ch['title']}\n\nMaterial:\n{excerpt}"
+
+    slides_list = None
+    try:
+        raw = _call_local_llm(llm_base_url, model_name, sys_p, usr_p)
+        parsed = _extract_json_block(raw)
+        if isinstance(parsed, list) and parsed:
+            slides_list = [
+                {
+                    "title": str(s.get("title", "")).strip() or f"Slide {i + 1}",
+                    "subtitle": str(s.get("subtitle", "")).strip(),
+                    "bullets": [str(b).strip() for b in (s.get("bullets") or []) if str(b).strip()][:6],
+                    "speaker_notes": str(s.get("speaker_notes", "")).strip(),
+                }
+                for i, s in enumerate(parsed[:count])
+                if isinstance(s, dict)
+            ]
+    except Exception:
+        slides_list = None
+
+    if not slides_list:
+        lines = [ln.strip() for ln in ch["content"].splitlines() if len(ln.strip()) > 8 and not ln.strip().startswith("[Page")]
+        slides_list = [{
+            "title": ch["title"],
+            "subtitle": "Study Presentation Summary",
+            "bullets": lines[:5] or ["Core concepts from this chapter"],
+            "speaker_notes": "Auto-generated summary slide.",
+        }]
+
+    now_iso = time.strftime("%Y-%m-%dT%H:%M:%S")
+    conn = get_conn(workspace_root)
+    try:
+        conn.execute("DELETE FROM slides WHERE chapter_id = ?", (chapter_id,))
+        conn.execute(
+            "INSERT INTO slides (chapter_id, title, slides_json, updated_at) VALUES (?, ?, ?, ?)",
+            (chapter_id, ch["title"], json.dumps(slides_list, ensure_ascii=False), now_iso),
+        )
+        conn.commit()
+        return {"title": ch["title"], "slides": slides_list, "updated_at": now_iso}
     finally:
         conn.close()

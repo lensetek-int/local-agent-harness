@@ -131,6 +131,17 @@ def handle_request(
             except Exception as exc:
                 return 500, {"error": str(exc)}
 
+        if sub == "slides/generate":
+            cid = int(body.get("chapter_id", 0) or 0)
+            cnt = int(body.get("count", 6) or 6)
+            try:
+                base_url, model_name = _ensure_llm_ready(state)
+                lang = str(getattr(state, "language", "en") or "en")
+                deck = tutor_db.generate_slides_for_chapter(ws, cid, base_url, model_name, count=cnt, language=lang)
+                return 200, {"ok": True, "deck": deck}
+            except Exception as exc:
+                return 500, {"error": str(exc)}
+
         if sub == "book/delete":
             bid = int(body.get("book_id", 0) or 0)
             ok = tutor_db.delete_book(ws, bid)

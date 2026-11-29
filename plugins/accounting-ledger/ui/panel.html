@@ -18,8 +18,17 @@
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
     .tabs { display: flex; gap: 6px; padding: 8px 14px; background: var(--surface); border-bottom: 1px solid var(--border); overflow-x: auto; flex-shrink: 0; align-items: center; justify-content: space-between; }
+    .gl3-shell { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+    .gl3-nav { display: flex; gap: 4px; padding: 6px 10px; background: var(--surface); border-bottom: 1px solid var(--border); overflow-x: auto; flex-shrink: 0; align-items: center; }
+    .gl3-nav-group { font-size: 10px; font-weight: 700; text-transform: uppercase; color: var(--muted); padding: 6px 8px 2px; display: none; }
+    .gl3-main { flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+    @media (min-width: 820px) {
+      .gl3-shell { flex-direction: row; }
+      .gl3-nav { flex-direction: column; align-items: stretch; width: 215px; border-bottom: none; border-right: 1px solid var(--border); overflow-y: auto; padding: 10px 8px; }
+      .gl3-nav-group { display: block; }
+    }
     .tab-group { display: flex; gap: 4px; }
-    .tab-btn { padding: 6px 12px; border: none; border-radius: 6px; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+    .tab-btn { padding: 6px 10px; border: none; border-radius: 6px; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; text-align: left; }
     .tab-btn.active { background: var(--accent-soft); color: var(--accent); }
     .panel { flex: 1; overflow-y: auto; padding: 14px; display: none; }
     .panel.active { display: block; }
@@ -43,12 +52,9 @@
 </head>
 <body>
   <div class="tabs">
-    <div class="tab-group">
-      <button class="tab-btn active" data-t="journals">📒 Journals</button>
-      <button class="tab-btn" data-t="ledger">📖 General Ledger</button>
-      <button class="tab-btn" data-t="reports">📊 Financial Reports</button>
-      <button class="tab-btn" data-t="coa">🗂 Chart of Accounts</button>
-      <button class="tab-btn" data-t="ai">🤖 AI Accountant</button>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <strong style="font-size:13.5px;color:var(--accent);">GLIII Accounting</strong>
+      <span style="font-size:11px;color:var(--muted);">Double-Entry SQLite</span>
     </div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
       <button class="btn" id="btnExportXlsx" title="Export all journals & reports to 1 multi-sheet Excel file">📊 Export Excel</button>
@@ -57,6 +63,25 @@
       <input type="file" id="accImportInput" accept=".xlsx,.csv" style="display:none;" />
     </div>
   </div>
+
+  <div class="gl3-shell">
+    <aside class="gl3-nav">
+      <div class="gl3-nav-group">Master Data</div>
+      <button class="tab-btn" data-t="coa">🗂 Daftar Akun (CoA)</button>
+      <div class="gl3-nav-group">Transaksi / Jurnal</div>
+      <button class="tab-btn active" data-t="journals" data-jtype="general">📒 Jurnal Umum</button>
+      <button class="tab-btn" data-t="journals" data-jtype="sales">🧾 Jurnal Penjualan</button>
+      <button class="tab-btn" data-t="journals" data-jtype="purchase">🛒 Jurnal Pembelian</button>
+      <button class="tab-btn" data-t="journals" data-jtype="cash_in">💵 Penerimaan Kas</button>
+      <button class="tab-btn" data-t="journals" data-jtype="cash_out">💸 Pengeluaran Kas</button>
+      <button class="tab-btn" data-t="journals" data-jtype="adjusting">⚖️ Penyesuaian</button>
+      <div class="gl3-nav-group">Buku Besar & Laporan</div>
+      <button class="tab-btn" data-t="ledger">📖 Buku Besar (GL)</button>
+      <button class="tab-btn" data-t="reports">📊 Neraca & Laba Rugi</button>
+      <div class="gl3-nav-group">Asisten AI</div>
+      <button class="tab-btn" data-t="ai">🤖 AI Accountant</button>
+    </aside>
+    <div class="gl3-main">
 
   <!-- Journals Tab -->
   <div class="panel active" id="p-journals">
@@ -174,11 +199,13 @@
         <div style="color:var(--muted);">Contoh: "Catat penjualan tunai Rp 2.500.000 hari ini", "Hapus jurnal #3", atau "Analisa laba rugi saat ini".</div>
       </div>
       <div style="display:flex;gap:8px;">
-        <input type="text" class="input" id="txtAccAiPrompt" placeholder="Perintahkan AI untuk catat jurnal, hapus jurnal, atau analisa laporan..." style="flex:1;" />
+        <input type="text" class="input" id="txtAccAiPrompt" placeholder="Perintahkan AI untuk catat jurnal, hapus jurnal, baca file, atau analisa laporan..." style="flex:1;" />
         <button class="btn btn-primary" id="btnAccAiSend">Send</button>
       </div>
     </div>
   </div>
+  </div><!-- /.gl3-main -->
+  </div><!-- /.gl3-shell -->
 
   <script>
     const params = new URLSearchParams(location.search);
@@ -197,6 +224,11 @@
       b.onclick = () => {
         document.querySelectorAll('.tab-btn').forEach((x) => x.classList.toggle('active', x === b));
         document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('active', p.id === 'p-' + b.dataset.t));
+        if (b.dataset.t === 'journals' && b.dataset.jtype) {
+          $('jType').value = b.dataset.jtype;
+          $('jFilterType').value = b.dataset.jtype;
+          loadAll();
+        }
         if (b.dataset.t === 'ledger') loadLedger();
         if (b.dataset.t === 'reports') loadAll();
       };
@@ -412,7 +444,23 @@
       }
     };
 
-    const accAiHistory = [];
+    const ACC_CHAT_KEY = 'lensetek_acc_ai_chat_v1';
+    const accAiHistory = (() => { try { return JSON.parse(localStorage.getItem(ACC_CHAT_KEY) || '[]') || []; } catch { return []; } })();
+    function renderAccAiHistory() {
+      const box = $('accAiMessages');
+      if (!accAiHistory.length) return;
+      box.innerHTML = '';
+      accAiHistory.forEach((m) => {
+        const div = document.createElement('div');
+        div.style.cssText = m.role === 'user'
+          ? 'align-self:flex-end;background:var(--accent);color:#fff;padding:7px 11px;border-radius:10px;max-width:85%;white-space:pre-wrap;'
+          : 'align-self:flex-start;background:var(--subtle);border:1px solid var(--border);padding:8px 11px;border-radius:10px;max-width:92%;white-space:pre-wrap;';
+        div.textContent = m.content || '';
+        box.appendChild(div);
+      });
+      box.scrollTop = box.scrollHeight;
+    }
+    renderAccAiHistory();
     async function sendAccAiPrompt() {
       const inp = $('txtAccAiPrompt');
       const prompt = (inp.value || '').trim();
@@ -439,7 +487,8 @@
         const d = await r.json();
         if (!d.ok) { aDiv.textContent = 'Error: ' + (d.error || 'Failed'); return; }
         aDiv.textContent = (d.reply || '') + (d.action_note ? `\n\n[${d.action_note}]` : '');
-        accAiHistory.push({ role: 'user', content: prompt }, { role: 'assistant', content: d.reply || '' });
+        accAiHistory.push({ role: 'user', content: prompt }, { role: 'assistant', content: (d.reply || '') + (d.action_note ? `\n\n[${d.action_note}]` : '') });
+        try { localStorage.setItem(ACC_CHAT_KEY, JSON.stringify(accAiHistory.slice(-40))); } catch {}
         if (d.mutated) loadAll();
       } catch (err) {
         aDiv.textContent = 'Error: ' + err.message;

@@ -47,9 +47,17 @@
       <input type="text" class="input" id="txtSketchPath" placeholder="sketch/blink.ino" style="width:140px;" />
       <button class="btn" id="btnSaveSketch">💾 Save</button>
       <select id="selBoard">
-        <option value="esp32">ESP32 DevKit</option>
-        <option value="uno">Arduino Uno</option>
+        <option value="esp32">ESP32 DevKit V1</option>
+        <option value="esp32s3">ESP32-S3 DevKitC</option>
+        <option value="esp32c3">ESP32-C3 SuperMini</option>
+        <option value="esp8266">NodeMCU / Wemos D1 (ESP8266)</option>
+        <option value="uno">Arduino Uno R3</option>
+        <option value="uno_r4">Arduino Uno R4 WiFi</option>
         <option value="nano">Arduino Nano</option>
+        <option value="mega">Arduino Mega 2560</option>
+        <option value="leonardo">Arduino Leonardo</option>
+        <option value="rp2040">Raspberry Pi Pico (RP2040)</option>
+        <option value="stm32">STM32F103C8 (BluePill)</option>
       </select>
       <select id="selPort" style="max-width:150px;"><option value="">No COM Port</option></select>
       <button class="btn" id="btnRefreshPorts" title="Scan COM Ports">↻</button>
@@ -197,18 +205,23 @@
 
       const wireColors = ['#2563EB', '#059669', '#D97706', '#7C3AED', '#DC2626'];
       (w.connections || []).forEach((c, idx) => {
-        const pKey = Object.keys(pinCoords).find((k) => k === c.pin || k.endsWith('/' + c.pin) || k === 'D' + c.pin);
+        const normPin = String(c.pin || '').replace(/^GPIO(?:_NUM_)?/i, '');
+        const pKey = Object.keys(pinCoords).find((k) => {
+          const cleanK = k.split('/').pop();
+          return k === normPin || cleanK === normPin || k === 'D' + normPin || ('D' + k) === normPin;
+        });
         const col = wireColors[idx % wireColors.length];
         const compY = 30 + idx * 36;
-        const goLeft = idx % 2 === 0;
+        const goLeft = pKey ? pinCoords[pKey].isLeft : (idx % 2 === 0);
         const compX = goLeft ? 10 : 380;
-        svg.innerHTML += `<rect x="${compX}" y="${compY}" width="125" height="28" rx="6" fill="var(--subtle)" stroke="${col}" stroke-width="1.5"/>`;
+        svg.innerHTML += `<rect x="${compX}" y="${compY}" width="130" height="28" rx="6" fill="var(--subtle)" stroke="${col}" stroke-width="1.5"/>`;
         svg.innerHTML += `<text x="${compX + 8}" y="${compY + 18}" font-size="10.5" font-weight="600" fill="var(--text)">${c.component} (${c.pin})</text>`;
         if (pKey) {
           const pt = pinCoords[pKey];
-          const wx1 = goLeft ? compX + 125 : compX;
+          const wx1 = goLeft ? compX + 130 : compX;
           const wy1 = compY + 14;
-          svg.innerHTML += `<path d="M ${wx1} ${wy1} C ${(wx1+pt.x)/2} ${wy1}, ${(wx1+pt.x)/2} ${pt.y}, ${pt.x} ${pt.y}" fill="none" stroke="${col}" stroke-width="2"/>`;
+          svg.innerHTML += `<circle cx="${pt.x}" cy="${pt.y}" r="5" fill="${col}" opacity="0.85"/>`;
+          svg.innerHTML += `<path d="M ${wx1} ${wy1} C ${(wx1+pt.x)/2} ${wy1}, ${(wx1+pt.x)/2} ${pt.y}, ${pt.x} ${pt.y}" fill="none" stroke="${col}" stroke-width="2.2"/>`;
         }
       });
 
@@ -295,7 +308,23 @@
       $('txtSerialSend').value = '';
     };
 
-    const iotAiHistory = [];
+    const IOT_CHAT_KEY = 'lensetek_iot_ai_chat_v1';
+    const iotAiHistory = (() => { try { return JSON.parse(localStorage.getItem(IOT_CHAT_KEY) || '[]') || []; } catch { return []; } })();
+    function renderIotAiHistory() {
+      const box = $('iotAiMessages');
+      if (!iotAiHistory.length) return;
+      box.innerHTML = '';
+      iotAiHistory.forEach((m) => {
+        const div = document.createElement('div');
+        div.style.cssText = m.role === 'user'
+          ? 'align-self:flex-end;background:var(--accent);color:#fff;padding:5px 9px;border-radius:8px;max-width:85%;white-space:pre-wrap;'
+          : 'align-self:flex-start;background:var(--subtle);border:1px solid var(--border);padding:6px 9px;border-radius:8px;max-width:95%;white-space:pre-wrap;';
+        div.textContent = m.content || '';
+        box.appendChild(div);
+      });
+      box.scrollTop = box.scrollHeight;
+    }
+    renderIotAiHistory();
     async function sendIotAiPrompt(customPrompt) {
       const inp = $('txtIotAiPrompt');
       const prompt = (customPrompt || inp.value || '').trim();
@@ -334,6 +363,7 @@
         }
         aDiv.textContent = d.reply || '';
         iotAiHistory.push({ role: 'user', content: prompt }, { role: 'assistant', content: d.reply || '' });
+        try { localStorage.setItem(IOT_CHAT_KEY, JSON.stringify(iotAiHistory.slice(-40))); } catch {}
         if (d.code) {
           const applyBtn = document.createElement('button');
           applyBtn.className = 'btn btn-success';

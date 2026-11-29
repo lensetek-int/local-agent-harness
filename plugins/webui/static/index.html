@@ -1457,7 +1457,7 @@
             <div style="font-size:12px;font-weight:600;color:var(--text-muted);text-transform:uppercase;margin:18px 0 6px;">Search & Download from Hugging Face</div>
             <div class="search-bar-row">
               <input type="text" class="text-input" id="hfModelSearchInput" placeholder="Search GGUF on Hugging Face (e.g. lensetek, qwen, gemma-4)..." />
-              <button class="btn btn-primary" id="btnSearchHF">Search HF</button>
+              <button class="btn btn-primary" id="btnSearchHF">Search Online</button>
             </div>
             <div id="hfSearchResults"></div>
           </div>
@@ -1782,6 +1782,9 @@
         showToast('At least one chat tab must remain open');
         return;
       }
+      if (!confirm('Tutup tab chat ini? Pastikan percakapan sudah selesai (riwayat tersimpan dapat dibuka kembali dari tab Sessions).')) {
+        return;
+      }
       tabs.splice(idx, 1);
       state.openTabs = tabs;
       saveOpenTabs();
@@ -1799,13 +1802,91 @@
       sessions.forEach((s) => {
         const div = document.createElement('div');
         div.className = 'session-card' + (s.id === activeId ? ' active' : '');
-        div.innerHTML = `
+        div.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;';
+        const info = document.createElement('div');
+        info.style.cssText = 'min-width:0;flex:1;';
+        info.innerHTML = `
           <div class="session-title">${escapeHtml(s.name || s.id)}</div>
           <div class="session-meta">${s.msg_count || 0} messages</div>
         `;
-        div.onclick = () => switchToSession(s.id);
+        const moreBtn = document.createElement('button');
+        moreBtn.className = 'file-more-btn';
+        moreBtn.type = 'button';
+        moreBtn.title = 'Session options';
+        moreBtn.textContent = '⋮';
+        moreBtn.style.opacity = '0.8';
+        moreBtn.onclick = (e) => {
+          e.stopPropagation();
+          openSessionMenu(moreBtn, s);
+        };
+        div.onclick = (e) => {
+          if (e.target.closest('.file-more-btn')) return;
+          switchToSession(s.id);
+        };
+        div.appendChild(info);
+        div.appendChild(moreBtn);
         box.appendChild(div);
       });
+    }
+
+    function openSessionMenu(anchorEl, sess) {
+      const m = $('treeCtxMenu');
+      m.innerHTML = '';
+      const addItem = (label, danger, fn) => {
+        const b = document.createElement('button');
+        b.className = 'tree-ctx-item' + (danger ? ' danger' : '');
+        b.type = 'button';
+        b.textContent = label;
+        b.onclick = () => { closeTreeCtxMenu(); fn(); };
+        m.appendChild(b);
+      };
+      addItem('Rename', false, async () => {
+        const nextName = prompt('Rename session:', sess.name || sess.id);
+        if (!nextName || !nextName.trim()) return;
+        const r = await fetch('/api/sessions/rename', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: sess.id, name: nextName.trim() }),
+        });
+        const d = await r.json();
+        if (d.ok) { await loadState(); showToast('Session renamed'); }
+        else showToast(d.error || d.message || 'Rename failed');
+      });
+      addItem('Export JSON', false, async () => {
+        const r = await fetch('/api/sessions/export?id=' + encodeURIComponent(sess.id));
+        const d = await r.json();
+        if (!d.ok || !d.session) return showToast(d.error || 'Export failed');
+        const blob = new Blob([JSON.stringify(d.session, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${(sess.name || sess.id).replace(/[^a-z0-9_-]/gi, '_')}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast('Session exported to JSON');
+      });
+      addItem('Delete', true, async () => {
+        if (!confirm(`Delete session "${sess.name || sess.id}"?`)) return;
+        const r = await fetch('/api/sessions/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: sess.id }),
+        });
+        const d = await r.json();
+        if (d.ok) {
+          state.openTabs = (state.openTabs || []).filter((id) => id !== sess.id);
+          saveOpenTabs();
+          await loadState();
+          await loadMessages();
+          showToast('Session deleted');
+        } else {
+          showToast(d.error || d.message || 'Delete failed');
+        }
+      });
+      const rect = anchorEl.getBoundingClientRect();
+      m.style.left = Math.min(window.innerWidth - 190, Math.max(8, rect.left)) + 'px';
+      m.style.top = Math.min(window.innerHeight - 130, rect.bottom + 4) + 'px';
+      m.classList.add('open');
     }
 
     state.expandedDirs = new Set();
@@ -2037,22 +2118,26 @@
     $('btnRefreshFiles').onclick = () => loadFiles(state.currentDir);
 
     // Load Existing Session Messages
-    async function loadMessages() {
-      const res = await fetch('/api/session/messages');
-      const data = await res.json();
+    function renderMessages(msgs) {
       const inner = $('messagesInner');
-      const msgs = data.messages || [];
-      if (msgs.length === 0) {
+      const list = msgs || [];
+      if (list.length === 0) {
         inner.innerHTML = '';
         inner.appendChild(createWelcomeCard());
         return;
       }
       inner.innerHTML = '';
-      msgs.forEach((m, idx) => {
+      list.forEach((m, idx) => {
         if (m.role === 'user') appendUserMessage(m.content, idx);
         else if (m.role === 'assistant') appendAssistantMessage(m.content, idx);
       });
       scrollToBottom();
+    }
+
+    async function loadMessages() {
+      const res = await fetch('/api/session/messages');
+      const data = await res.json();
+      renderMessages(data.messages || []);
     }
 
     function createWelcomeCard() {
@@ -2094,14 +2179,14 @@
       btnEdit.className = 'msg-act-btn';
       btnEdit.type = 'button';
       btnEdit.title = 'Edit & resend from here';
-      btnEdit.textContent = '✏️ Edit';
+      btnEdit.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg><span>Edit</span>';
       btnEdit.onclick = () => startEditUserMessage(wrap, div, text);
 
       const btnUndo = document.createElement('button');
       btnUndo.className = 'msg-act-btn';
       btnUndo.type = 'button';
       btnUndo.title = 'Undo back to before this message';
-      btnUndo.textContent = '↩ Undo';
+      btnUndo.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg><span>Undo</span>';
       btnUndo.onclick = () => undoToMessageIndex(wrap, text, false);
 
       acts.appendChild(btnEdit);
@@ -2189,7 +2274,7 @@
       const btnCopy = document.createElement('button');
       btnCopy.className = 'msg-act-btn';
       btnCopy.type = 'button';
-      btnCopy.textContent = '📋 Copy';
+      btnCopy.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg><span>Copy</span>';
       btnCopy.onclick = () => {
         navigator.clipboard.writeText(String(content || '')).then(() => showToast('Response copied'));
       };
@@ -2198,7 +2283,7 @@
       btnFork.className = 'msg-act-btn';
       btnFork.type = 'button';
       btnFork.title = 'Fork conversation from this response into a new session';
-      btnFork.textContent = '⑂ Fork';
+      btnFork.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg><span>Fork</span>';
       btnFork.onclick = async () => {
         let idx = div.dataset.msgIdx !== undefined ? parseInt(div.dataset.msgIdx, 10) : -1;
         if (Number.isNaN(idx) || idx < 0) {
@@ -3039,7 +3124,27 @@
               if (files.length === 0) {
                 filesBox.innerHTML = '<div style="font-size:12px;color:var(--text-muted);">No .gguf files found in main branch.</div>';
               } else {
-                files.forEach((f) => {
+                const loraFiles = files.filter((x) => x.is_lora);
+                const baseFiles = files.filter((x) => !x.is_lora);
+                if (loraFiles.length > 0) {
+                  const loraPanel = document.createElement('div');
+                  loraPanel.style.cssText = 'padding:8px 10px;border:1px dashed var(--accent);border-radius:8px;background:var(--accent-soft);margin-bottom:6px;display:flex;flex-direction:column;gap:4px;';
+                  loraPanel.innerHTML = '<div style="font-size:11.5px;font-weight:700;color:var(--accent);">🧩 LoRA Adapters Found in Repo (check to download & activate with base model):</div>';
+                  loraFiles.forEach((lf) => {
+                    const lbl = document.createElement('label');
+                    lbl.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;cursor:pointer;';
+                    lbl.innerHTML = `<span><input type="checkbox" class="hf-lora-chk" value="${escapeHtml(lf.path)}" checked /> <span style="font-family:var(--font-mono);">${escapeHtml(lf.path)}</span> <span style="color:var(--text-muted);">(${escapeHtml(lf.size_display)})</span></span>`;
+                    const dlOnlyBtn = document.createElement('button');
+                    dlOnlyBtn.className = 'btn';
+                    dlOnlyBtn.style.cssText = 'padding:2px 7px;font-size:10.5px;';
+                    dlOnlyBtn.textContent = 'Download LoRA Only';
+                    dlOnlyBtn.onclick = (e) => { e.preventDefault(); startHFModelDownload(r.id, lf.path, true, []); };
+                    lbl.appendChild(dlOnlyBtn);
+                    loraPanel.appendChild(lbl);
+                  });
+                  filesBox.appendChild(loraPanel);
+                }
+                (baseFiles.length ? baseFiles : files).forEach((f) => {
                   const row = document.createElement('div');
                   row.className = 'hf-file-row';
                   const baseName = f.path.split('/').pop();
@@ -3047,7 +3152,10 @@
                     <span style="font-family:var(--font-mono);word-break:break-all;">${escapeHtml(f.path)} <span style="color:var(--text-muted);">(${escapeHtml(f.size_display)})</span></span>
                     <button class="btn btn-primary" data-filename="${escapeHtml(baseName)}" style="padding:4px 10px;font-size:11.5px;">Download & Install</button>
                   `;
-                  row.querySelector('button').onclick = () => startHFModelDownload(r.id, f.path);
+                  row.querySelector('button').onclick = () => {
+                    const checkedLoras = Array.from(filesBox.querySelectorAll('.hf-lora-chk:checked')).map((c) => c.value);
+                    startHFModelDownload(r.id, f.path, Boolean(f.is_lora), checkedLoras);
+                  };
                   filesBox.appendChild(row);
                 });
                 syncHFDownloadButtons();
@@ -3064,7 +3172,7 @@
         box.innerHTML = `<div style="font-size:12.5px;color:var(--danger);padding:8px;">Search failed: ${escapeHtml(err.message)}</div>`;
       } finally {
         btn.disabled = false;
-        btn.textContent = 'Search HF';
+        btn.textContent = 'Search Online';
       }
     }
 
@@ -3216,7 +3324,7 @@
       pollHFDownload(activeDownloadJobId);
     };
 
-    async function startHFModelDownload(repoId, filename) {
+    async function startHFModelDownload(repoId, filename, isLora = false, extraLoras = []) {
       const baseName = filename.split('/').pop();
       if (activeDownloadFile === baseName && (activeDownloadStatus === 'downloading' || activeDownloadStatus === 'paused')) {
         showToast('Model is already downloading or paused.');
@@ -3237,7 +3345,7 @@
         const res = await fetch('/api/models/hf/download', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ repo_id: repoId, filename, auto_switch: true }),
+          body: JSON.stringify({ repo_id: repoId, filename, auto_switch: true, is_lora: Boolean(isLora), extra_loras: extraLoras || [] }),
         });
         const data = await res.json();
         if (!data.ok || !data.job_id) {
