@@ -113,14 +113,15 @@
           <div style="color:var(--muted);">Ask AI to generate ESP32/Arduino code, debug compiler errors, or fix pin conflicts.</div>
         </div>
         <div id="iotQuickChips" style="display:flex;gap:5px;flex-wrap:wrap;padding:4px 10px;border-top:1px solid var(--border);background:var(--card);"></div>
-        <div style="display:flex;gap:6px;padding:6px 10px;border-top:1px solid var(--border);background:var(--subtle);align-items:center;flex-wrap:wrap;">
+        <div style="display:flex;gap:6px;padding:6px 10px;border-top:1px solid var(--border);background:var(--subtle);align-items:flex-end;flex-wrap:wrap;">
           <select id="iotAiMode" style="font-size:11.5px;padding:4px 6px;">
             <option value="auto">✨ Auto</option>
             <option value="explain">💬 Explain</option>
             <option value="execute">⚡ Execute Code</option>
           </select>
-          <input type="text" class="input" id="txtIotAiPrompt" placeholder="Ask how code/pins work, or generate DHT22 + OLED sketch..." style="flex:1;min-width:140px;" />
+          <textarea rows="1" class="input" id="txtIotAiPrompt" placeholder="Ask how code/pins work, or generate DHT22 + OLED sketch..." style="flex:1;min-width:140px;resize:none;min-height:30px;max-height:90px;line-height:1.35;font-family:inherit;"></textarea>
           <button class="btn btn-primary" id="btnIotAiSend" style="padding:4px 10px;">Send</button>
+          <button class="btn btn-danger" id="btnIotAiCancel" style="display:none;padding:4px 10px;">⏹ Cancel</button>
         </div>
       </div>
     </div>
@@ -372,11 +373,13 @@
       box.scrollTop = box.scrollHeight;
     }
     renderIotAiHistory();
+    let iotAiAbort = null;
     async function sendIotAiPrompt(customPrompt, forceMode) {
       const inp = $('txtIotAiPrompt');
       const prompt = (typeof customPrompt === 'string' ? customPrompt : inp.value || '').trim();
       if (!prompt) return;
-      if (typeof customPrompt !== 'string') inp.value = '';
+      if (iotAiAbort) iotAiAbort.abort();
+      if (typeof customPrompt !== 'string') { inp.value = ''; inp.style.height = 'auto'; }
       const mode = forceMode || ($('iotAiMode') ? $('iotAiMode').value : 'auto');
       switchBottomTab('ai');
       const box = $('iotAiMessages');
@@ -391,6 +394,10 @@
       box.appendChild(aDiv);
       box.scrollTop = box.scrollHeight;
 
+      const ctrl = new AbortController();
+      iotAiAbort = ctrl;
+      $('btnIotAiSend').style.display = 'none';
+      $('btnIotAiCancel').style.display = '';
       try {
         const r = await fetch(API + '/ai/chat', {
           method: 'POST',
@@ -404,6 +411,7 @@
             serial_output: $('serialOut').textContent,
             history: iotAiHistory,
           }),
+          signal: ctrl.signal,
         });
         const d = await r.json();
         if (!d.ok) {
@@ -426,7 +434,13 @@
           aDiv.appendChild(applyBtn);
         }
       } catch (err) {
-        aDiv.textContent = 'Error: ' + err.message;
+        aDiv.textContent = err.name === 'AbortError' ? '⏹ Cancelled.' : ('Error: ' + err.message);
+      } finally {
+        if (iotAiAbort === ctrl) {
+          iotAiAbort = null;
+          $('btnIotAiSend').style.display = '';
+          $('btnIotAiCancel').style.display = 'none';
+        }
       }
       box.scrollTop = box.scrollHeight;
     }
@@ -434,7 +448,18 @@
     $('iotAiMode').onchange = applyIotAiI18n;
     applyIotAiI18n();
     $('btnIotAiSend').onclick = () => sendIotAiPrompt();
-    $('txtIotAiPrompt').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendIotAiPrompt(); });
+    $('btnIotAiCancel').onclick = () => {
+      if (iotAiAbort) iotAiAbort.abort();
+      fetch('/api/cancel', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' }).catch(() => {});
+    };
+    $('txtIotAiPrompt').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendIotAiPrompt(); }
+    });
+    $('txtIotAiPrompt').addEventListener('input', () => {
+      const el = $('txtIotAiPrompt');
+      el.style.height = 'auto';
+      el.style.height = Math.min(el.scrollHeight, 90) + 'px';
+    });
 
     $('btnAskIoTAI').onclick = () => {
       sendIotAiPrompt(`Review my ${$('selBoard').value} sketch, debug any compiler/wiring issues, and provide fixed code if needed.`);

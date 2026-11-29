@@ -140,9 +140,10 @@
         <div id="trAiMessages" style="max-height:240px;min-height:140px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:8px;margin-bottom:8px;font-size:12.5px;">
           <div style="color:var(--muted);">Ask AI to analyze the active chart, suggest entry/SL/TP, or log/close trades in your SQLite journal.</div>
         </div>
-        <div style="display:flex;gap:6px;">
-          <input type="text" class="input" id="txtTrAiPrompt" placeholder="e.g. Analisa BTCUSDT atau catat BUY BTCUSDT entry 95000 qty 0.05..." style="flex:1;" />
+        <div style="display:flex;gap:6px;align-items:flex-end;">
+          <textarea rows="1" class="input" id="txtTrAiPrompt" placeholder="e.g. Analisa BTCUSDT atau catat BUY BTCUSDT entry 95000 qty 0.05..." style="flex:1;resize:none;min-height:34px;max-height:110px;line-height:1.35;font-family:inherit;"></textarea>
           <button class="btn btn-primary" id="btnTrAiSend">Send</button>
+          <button class="btn btn-danger" id="btnTrAiCancel" style="display:none;">⏹ Cancel</button>
         </div>
       </div>
     </div>
@@ -619,11 +620,13 @@
       box.scrollTop = box.scrollHeight;
     }
     renderTrAiHistory();
+    let trAiAbort = null;
     async function sendTrAiPrompt(customPrompt) {
       const inp = $('txtTrAiPrompt');
       const prompt = (customPrompt || inp.value || '').trim();
       if (!prompt) return;
-      if (!customPrompt) inp.value = '';
+      if (trAiAbort) trAiAbort.abort();
+      if (!customPrompt) { inp.value = ''; inp.style.height = 'auto'; }
       document.querySelector('.tab-btn[data-t="ai"]').click();
       const box = $('trAiMessages');
       const uDiv = document.createElement('div');
@@ -637,11 +640,16 @@
       box.appendChild(aDiv);
       box.scrollTop = box.scrollHeight;
 
+      const ctrl = new AbortController();
+      trAiAbort = ctrl;
+      $('btnTrAiSend').style.display = 'none';
+      $('btnTrAiCancel').style.display = '';
       try {
         const r = await fetch(API + '/ai/chat', {
           method: 'POST',
           headers: {'Content-Type':'application/json'},
           body: JSON.stringify({ prompt, market: lastMarket || { symbol: $('txtSymbol').value }, history: trAiHistory }),
+          signal: ctrl.signal,
         });
         const d = await r.json();
         if (!d.ok) { aDiv.textContent = 'Error: ' + (d.error || 'Failed'); return; }
@@ -650,12 +658,29 @@
         try { localStorage.setItem(TR_CHAT_KEY, JSON.stringify(trAiHistory.slice(-40))); } catch {}
         if (d.mutated) loadJournalAndWatch();
       } catch (err) {
-        aDiv.textContent = 'Error: ' + err.message;
+        aDiv.textContent = err.name === 'AbortError' ? '⏹ Cancelled.' : ('Error: ' + err.message);
+      } finally {
+        if (trAiAbort === ctrl) {
+          trAiAbort = null;
+          $('btnTrAiSend').style.display = '';
+          $('btnTrAiCancel').style.display = 'none';
+        }
       }
       box.scrollTop = box.scrollHeight;
     }
     $('btnTrAiSend').onclick = () => sendTrAiPrompt();
-    $('txtTrAiPrompt').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendTrAiPrompt(); });
+    $('btnTrAiCancel').onclick = () => {
+      if (trAiAbort) trAiAbort.abort();
+      fetch('/api/cancel', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' }).catch(() => {});
+    };
+    $('txtTrAiPrompt').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendTrAiPrompt(); }
+    });
+    $('txtTrAiPrompt').addEventListener('input', () => {
+      const el = $('txtTrAiPrompt');
+      el.style.height = 'auto';
+      el.style.height = Math.min(el.scrollHeight, 110) + 'px';
+    });
 
     $('btnAskTradingAI').onclick = () => {
       sendTrAiPrompt(`Analyze the current ${$('txtSymbol').value} chart/indicators and suggest entry, stop-loss, and take-profit levels.`);

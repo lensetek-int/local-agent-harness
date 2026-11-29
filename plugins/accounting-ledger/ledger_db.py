@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import accounting_engine
 
 DEFAULT_COA = [
     ("1-101", "Kas (Cash)", "asset", "debit"),
@@ -28,6 +29,36 @@ DEFAULT_COA = [
     ("5-102", "Beban Gaji", "expense", "debit"),
     ("5-103", "Beban Sewa & Utilitas", "expense", "debit"),
 ]
+
+COA_PROFILES: Dict[str, List[tuple[str, str, str, str]]] = {
+    "service": DEFAULT_COA,
+    "trading": [
+        ("1-101", "Kas (Cash)", "asset", "debit"),
+        ("1-102", "Bank", "asset", "debit"),
+        ("1-103", "Piutang Usaha (Accounts Receivable)", "asset", "debit"),
+        ("1-104", "Persediaan Barang Dagang (Inventory)", "asset", "debit"),
+        ("1-105", "PPN Masukan (Input VAT)", "asset", "debit"),
+        ("1-201", "Peralatan & Aset Tetap", "asset", "debit"),
+        ("2-101", "Utang Usaha (Accounts Payable)", "liability", "credit"),
+        ("2-102", "PPN Keluaran / Utang Pajak", "liability", "credit"),
+        ("3-101", "Modal Pemilik (Owner Equity)", "equity", "credit"),
+        ("3-102", "Laba Ditahan (Retained Earnings)", "equity", "credit"),
+        ("3-103", "Prive (Owner Drawing)", "equity", "credit"),
+        ("4-101", "Penjualan / Pendapatan Usaha", "revenue", "credit"),
+        ("4-102", "Pendapatan Lain-lain", "revenue", "credit"),
+        ("5-100", "HPP / Pembelian Barang Dagang", "expense", "debit"),
+        ("5-101", "Beban Operasional", "expense", "debit"),
+        ("5-102", "Beban Gaji", "expense", "debit"),
+        ("5-103", "Beban Sewa & Utilitas", "expense", "debit"),
+    ],
+    "minimal": [
+        ("1-101", "Kas (Cash)", "asset", "debit"),
+        ("2-101", "Utang Usaha", "liability", "credit"),
+        ("3-101", "Modal Pemilik", "equity", "credit"),
+        ("4-101", "Pendapatan Usaha", "revenue", "credit"),
+        ("5-101", "Beban Operasional", "expense", "debit"),
+    ],
+}
 
 
 def _base_dir(workspace_root: Path) -> Path:
@@ -84,10 +115,13 @@ def get_active_company(workspace_root: Path) -> Dict[str, Any]:
     return dict(meta["companies"][0])
 
 
-def create_company(workspace_root: Path, name: str, currency: str = "IDR", tax_rate: float = 11.0, tax_name: str = "PPN") -> Dict[str, Any]:
+def create_company(workspace_root: Path, name: str, currency: str = "IDR", tax_rate: float = 11.0, tax_name: str = "PPN", coa_profile: str = "service") -> Dict[str, Any]:
     clean_name = name.strip()
     if not clean_name:
         raise ValueError("Company name is required.")
+    prof = coa_profile.strip().lower()
+    if prof not in COA_PROFILES:
+        prof = "service"
     meta = _load_companies_meta(workspace_root)
     slug = re.sub(r"[^a-z0-9]+", "_", clean_name.lower()).strip("_") or "company"
     cid = f"{slug}_{int(time.time()) % 100000}"
@@ -97,19 +131,27 @@ def create_company(workspace_root: Path, name: str, currency: str = "IDR", tax_r
         "currency": (currency or "IDR").strip().upper()[:6],
         "tax_name": (tax_name or "PPN").strip()[:20],
         "tax_rate": max(0.0, float(tax_rate or 0.0)),
-        "tax_account_code": "2-102",
+        "coa_profile": prof,
+        "account_mapping": {},
         "db_file": f"companies/{cid}.db",
     }
     meta["companies"].append(comp)
     meta["active_id"] = cid
     _save_companies_meta(workspace_root, meta)
-    # Initialize schema for new company DB immediately
     conn = get_conn(workspace_root)
     conn.close()
     return comp
 
 
-def update_company(workspace_root: Path, company_id: str, name: str, currency: str, tax_rate: float, tax_name: str = "PPN") -> Dict[str, Any]:
+def update_company(
+    workspace_root: Path,
+    company_id: str,
+    name: str,
+    currency: str,
+    tax_rate: float,
+    tax_name: str = "PPN",
+    account_mapping: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
     meta = _load_companies_meta(workspace_root)
     target = None
     for c in meta.get("companies") or []:
@@ -121,12 +163,20 @@ def update_company(workspace_root: Path, company_id: str, name: str, currency: s
             c["tax_rate"] = max(0.0, float(tax_rate if tax_rate is not None else c.get("tax_rate", 11.0)))
             if tax_name.strip():
                 c["tax_name"] = tax_name.strip()[:20]
+            if isinstance(account_mapping, dict):
+                c["account_mapping"] = {str(k): str(v).strip() for k, v in account_mapping.items() if str(v).strip()}
             target = dict(c)
             break
     if not target:
         raise ValueError("Company not found.")
     _save_companies_meta(workspace_root, meta)
     return target
+
+
+def get_company_account_mapping(workspace_root: Path) -> Dict[str, str]:
+    comp = get_active_company(workspace_root)
+    accounts = list_accounts(workspace_root)
+    return accounting_engine.resolve_account_mapping(accounts, comp.get("account_mapping"))
 
 
 def switch_company(workspace_root: Path, company_id: str) -> Dict[str, Any]:
@@ -149,14 +199,15 @@ def get_db_path(workspace_root: Path) -> Path:
 
 
 def get_conn(workspace_root: Path) -> sqlite3.Connection:
+    comp = get_active_company(workspace_root)
     conn = sqlite3.connect(str(get_db_path(workspace_root)))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    _init_schema(conn)
+    _init_schema(conn, comp.get("coa_profile", "service"))
     return conn
 
 
-def _init_schema(conn: sqlite3.Connection):
+def _init_schema(conn: sqlite3.Connection, coa_profile: str = "service"):
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS accounts (
@@ -187,12 +238,16 @@ def _init_schema(conn: sqlite3.Connection):
         );
         """
     )
+    u_ver = conn.execute("PRAGMA user_version").fetchone()[0]
     cnt = conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
-    if cnt == 0:
+    if u_ver == 0 and cnt == 0:
+        seed = COA_PROFILES.get(coa_profile, DEFAULT_COA)
         conn.executemany(
             "INSERT INTO accounts (code, name, type, normal_balance) VALUES (?, ?, ?, ?)",
-            DEFAULT_COA,
+            seed,
         )
+    if u_ver == 0:
+        conn.execute("PRAGMA user_version = 1")
     conn.commit()
 
 
@@ -306,8 +361,14 @@ def create_journal_entry(
     now_iso = time.strftime("%Y-%m-%dT%H:%M:%S")
     e_date = entry_date.strip() or time.strftime("%Y-%m-%d")
 
+    comp = get_active_company(workspace_root)
     conn = get_conn(workspace_root)
     try:
+        accounts = [dict(r) for r in conn.execute("SELECT * FROM accounts ORDER BY code").fetchall()]
+        mmap = accounting_engine.resolve_account_mapping(accounts, comp.get("account_mapping"))
+        inv_errs = accounting_engine.validate_journal_entry(accounts, e_date, j_type, lines, mmap)
+        if inv_errs:
+            raise ValueError("; ".join(inv_errs))
         cur = conn.execute(
             "INSERT INTO journal_entries (entry_date, journal_type, ref_no, description, created_at) VALUES (?, ?, ?, ?, ?)",
             (e_date, j_type, ref_no.strip(), description.strip(), now_iso),
@@ -411,8 +472,14 @@ def update_journal_entry(
         j_type = "general"
     e_date = entry_date.strip() or time.strftime("%Y-%m-%d")
 
+    comp = get_active_company(workspace_root)
     conn = get_conn(workspace_root)
     try:
+        accounts = [dict(r) for r in conn.execute("SELECT * FROM accounts ORDER BY code").fetchall()]
+        mmap = accounting_engine.resolve_account_mapping(accounts, comp.get("account_mapping"))
+        inv_errs = accounting_engine.validate_journal_entry(accounts, e_date, j_type, lines, mmap)
+        if inv_errs:
+            raise ValueError("; ".join(inv_errs))
         cur = conn.execute(
             "UPDATE journal_entries SET entry_date = ?, journal_type = ?, ref_no = ?, description = ? WHERE id = ?",
             (e_date, j_type, ref_no.strip(), description.strip(), int(entry_id)),
@@ -465,19 +532,35 @@ def get_general_ledger(workspace_root: Path, account_code: str) -> Dict[str, Any
         conn.close()
 
 
-def get_trial_balance(workspace_root: Path) -> Dict[str, Any]:
+def get_trial_balance(workspace_root: Path, start_date: str = "", end_date: str = "") -> Dict[str, Any]:
     conn = get_conn(workspace_root)
     try:
+        date_conds = []
+        params: List[Any] = []
+        if start_date.strip():
+            date_conds.append("je.entry_date >= ?")
+            params.append(start_date.strip())
+        if end_date.strip():
+            date_conds.append("je.entry_date <= ?")
+            params.append(end_date.strip())
+        where_sql = (" AND " + " AND ".join(date_conds)) if date_conds else ""
+
         rows = conn.execute(
-            """
+            f"""
             SELECT a.code, a.name, a.type, a.normal_balance,
                    COALESCE(SUM(jl.debit), 0) AS total_debit,
                    COALESCE(SUM(jl.credit), 0) AS total_credit
             FROM accounts a
-            LEFT JOIN journal_lines jl ON jl.account_code = a.code
+            LEFT JOIN (
+                SELECT jl.account_code, jl.debit, jl.credit
+                FROM journal_lines jl
+                JOIN journal_entries je ON je.id = jl.entry_id
+                WHERE 1=1 {where_sql}
+            ) jl ON jl.account_code = a.code
             GROUP BY a.code
             ORDER BY a.code
-            """
+            """,
+            params,
         ).fetchall()
 
         accounts = []
@@ -511,8 +594,44 @@ def get_trial_balance(workspace_root: Path) -> Dict[str, Any]:
         conn.close()
 
 
-def get_financial_statements(workspace_root: Path) -> Dict[str, Any]:
-    tb = get_trial_balance(workspace_root)
+def get_financial_statements(workspace_root: Path, start_date: str = "", end_date: str = "") -> Dict[str, Any]:
+    tb = get_trial_balance(workspace_root, start_date=start_date, end_date=end_date)
+    comp = get_active_company(workspace_root)
+    accounts = list_accounts(workspace_root)
+    mmap = accounting_engine.resolve_account_mapping(accounts, comp.get("account_mapping"))
+
+    conn = get_conn(workspace_root)
+    try:
+        cash_codes = [c for c in {mmap.get("cash"), mmap.get("bank")} if c]
+        for a in accounts:
+            if accounting_engine._is_cash_or_bank(a, mmap) and a["code"] not in cash_codes:
+                cash_codes.append(a["code"])
+        cash_inflow = cash_outflow = 0.0
+        if cash_codes:
+            placeholders = ",".join("?" for _ in cash_codes)
+            date_conds = []
+            c_params: List[Any] = list(cash_codes)
+            if start_date.strip():
+                date_conds.append("je.entry_date >= ?")
+                c_params.append(start_date.strip())
+            if end_date.strip():
+                date_conds.append("je.entry_date <= ?")
+                c_params.append(end_date.strip())
+            where_sql = (" AND " + " AND ".join(date_conds)) if date_conds else ""
+            crow = conn.execute(
+                f"""
+                SELECT COALESCE(SUM(jl.debit), 0) AS inflow, COALESCE(SUM(jl.credit), 0) AS outflow
+                FROM journal_lines jl
+                JOIN journal_entries je ON je.id = jl.entry_id
+                WHERE jl.account_code IN ({placeholders}) {where_sql}
+                """,
+                c_params,
+            ).fetchone()
+            cash_inflow = round(float(crow["inflow"]), 2)
+            cash_outflow = round(float(crow["outflow"]), 2)
+    finally:
+        conn.close()
+
     revenues, expenses, assets, liabilities, equities = [], [], [], [], []
     tot_rev = tot_exp = tot_asset = tot_liab = tot_eq = 0.0
 
@@ -558,5 +677,10 @@ def get_financial_statements(workspace_root: Path) -> Dict[str, Any]:
             "total_equity": tot_eq,
             "current_net_income": net_income,
             "total_liab_and_equity": round(tot_liab + tot_eq + net_income, 2),
+        },
+        "cash_flow": {
+            "cash_inflow": cash_inflow,
+            "cash_outflow": cash_outflow,
+            "net_cash_flow": round(cash_inflow - cash_outflow, 2),
         },
     }

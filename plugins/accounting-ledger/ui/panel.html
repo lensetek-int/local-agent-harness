@@ -158,6 +158,15 @@
 
   <!-- Financial Reports Tab -->
   <div class="panel" id="p-reports">
+    <div class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+      <span style="font-weight:700;font-size:12.5px;">Period:</span>
+      <input type="date" class="input" id="repStartDate" style="width:auto;" />
+      <span style="color:var(--muted);">to</span>
+      <input type="date" class="input" id="repEndDate" style="width:auto;" />
+      <button class="btn btn-primary" id="btnRepFilter" style="padding:4px 10px;font-size:12px;">Apply</button>
+      <button class="btn" id="btnRepReset" style="padding:4px 9px;font-size:12px;">Reset</button>
+    </div>
+    <div id="repWarnings" style="display:none;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;border-radius:8px;padding:9px 12px;margin-bottom:10px;font-size:12px;"></div>
     <div class="card">
       <div style="font-weight:700;font-size:14px;margin-bottom:8px;">Trial Balance (Neraca Saldo)</div>
       <div style="overflow-x:auto;">
@@ -176,6 +185,10 @@
         <div style="font-weight:700;font-size:14px;margin-bottom:8px;">Balance Sheet (Neraca)</div>
         <div id="bsBox" style="font-size:12.5px;"></div>
       </div>
+    </div>
+    <div class="card">
+      <div style="font-weight:700;font-size:14px;margin-bottom:8px;">Cash Flow Summary (Arus Kas)</div>
+      <div id="cfBox" style="font-size:12.5px;display:flex;gap:18px;flex-wrap:wrap;"></div>
     </div>
   </div>
 
@@ -233,6 +246,10 @@
           <input type="number" class="input" id="setTaxRate" min="0" max="100" step="0.1" style="width:100%;" />
         </div>
       </div>
+      <div style="border-top:1px solid var(--border);padding-top:10px;margin-top:8px;margin-bottom:12px;">
+        <div style="font-weight:700;font-size:12.5px;margin-bottom:6px;">Default Account Mapping (Zero Hardcoded Codes)</div>
+        <div id="mapGrid" class="grid-2" style="gap:8px;"></div>
+      </div>
       <button class="btn btn-primary" id="btnSaveCompSettings">💾 Save Company &amp; Tax Settings</button>
     </div>
   </div>
@@ -252,9 +269,10 @@
         <div id="accAiWelcome" style="color:var(--muted);">Ask why a transaction is Debit/Credit, which account code to use, or command AI to post/edit journals.</div>
       </div>
       <div id="accQuickChips" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;"></div>
-      <div style="display:flex;gap:8px;">
-        <input type="text" class="input" id="txtAccAiPrompt" placeholder="Ask why Debit/Credit, which account to use, or command AI..." style="flex:1;" />
+      <div style="display:flex;gap:8px;align-items:flex-end;">
+        <textarea rows="1" class="input" id="txtAccAiPrompt" placeholder="Ask why Debit/Credit, which account to use, or command AI..." style="flex:1;resize:none;min-height:34px;max-height:110px;line-height:1.35;font-family:inherit;"></textarea>
         <button class="btn btn-primary" id="btnAccAiSend">Send</button>
+        <button class="btn btn-danger" id="btnAccAiCancel" style="display:none;">⏹ Cancel</button>
       </div>
     </div>
   </div>
@@ -459,6 +477,29 @@
       }
       accountsCache = d.accounts || [];
       lastReports = d.reports;
+      const mmap = d.account_mapping || {};
+      const mapRoles = [
+        ['cash', 'Default Cash Account'],
+        ['bank', 'Default Bank Account'],
+        ['receivable', 'Accounts Receivable (Piutang)'],
+        ['payable', 'Accounts Payable (Utang)'],
+        ['revenue', 'Default Sales / Revenue'],
+        ['purchase_expense', 'Default Purchase / Expense'],
+        ['equity', 'Owner Equity / Capital'],
+        ['output_tax', 'Output Tax (PPN Keluaran)'],
+        ['input_tax', 'Input Tax (PPN Masukan)'],
+      ];
+      if ($('mapGrid')) {
+        $('mapGrid').innerHTML = mapRoles.map(([role, label]) => `
+          <div>
+            <label style="font-size:11px;color:var(--muted);display:block;margin-bottom:2px;">${label}</label>
+            <select class="map-sel" data-role="${role}" style="width:100%;font-size:12px;">
+              <option value="">-- Auto-detect by Type --</option>
+              ${accountsCache.map((a) => `<option value="${esc(a.code)}" ${mmap[role] === a.code ? 'selected' : ''}>${esc(a.code)} - ${esc(a.name)}</option>`).join('')}
+            </select>
+          </div>
+        `).join('');
+      }
 
       if ($('jLines').children.length === 0 && accountsCache.length >= 2) {
         addJournalLine(accountsCache[0].code);
@@ -506,7 +547,8 @@
       if (!name || !name.trim()) return;
       const curr = (prompt('Currency code (IDR, USD, SGD, EUR):', 'IDR') || 'IDR').trim().toUpperCase();
       const tax = parseFloat(prompt('Tax rate % (e.g. 11):', '11') || '11');
-      const r = await fetch(API + '/company/create', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name: name.trim(), currency: curr, tax_rate: tax }) });
+      const prof = (prompt('CoA Profile (service / trading / minimal):', 'service') || 'service').trim().toLowerCase();
+      const r = await fetch(API + '/company/create', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name: name.trim(), currency: curr, tax_rate: tax, coa_profile: prof }) });
       const d = await r.json();
       if (!d.ok) return notify(d.error || 'Failed');
       notify('Created project: ' + d.company.name);
@@ -514,6 +556,8 @@
       loadAll();
     };
     $('btnSaveCompSettings').onclick = async () => {
+      const account_mapping = {};
+      document.querySelectorAll('.map-sel').forEach((s) => { if (s.value) account_mapping[s.dataset.role] = s.value; });
       const r = await fetch(API + '/company/update', {
         method: 'POST',
         headers: {'Content-Type':'application/json'},
@@ -523,6 +567,7 @@
           currency: $('setCompCurr').value,
           tax_name: $('setTaxName').value,
           tax_rate: parseFloat($('setTaxRate').value || 0),
+          account_mapping,
         }),
       });
       const d = await r.json();
@@ -676,7 +721,33 @@
         <div><strong>Total Equity + Net Income:</strong> ${fmt(bs.total_equity + bs.current_net_income)}</div>
         <div style="margin-top:8px;font-size:13px;"><strong>Liab + Equity:</strong> ${fmt(bs.total_liab_and_equity)}</div>
       `;
+      const cf = rep.cash_flow || {};
+      if ($('cfBox')) {
+        $('cfBox').innerHTML = `
+          <div><strong>Cash Inflow:</strong> <span style="color:var(--success);">${fmt(cf.cash_inflow || 0)}</span></div>
+          <div><strong>Cash Outflow:</strong> <span style="color:var(--danger);">${fmt(cf.cash_outflow || 0)}</span></div>
+          <div><strong>Net Cash Flow:</strong> <strong>${fmt(cf.net_cash_flow || 0)}</strong></div>
+        `;
+      }
+      const warnBox = $('repWarnings');
+      if (warnBox) {
+        const warns = [];
+        if ((is.total_revenue || 0) < 0) warns.push('Total Revenue is negative — check Revenue entries posted on Debit.');
+        if ((bs.total_assets || 0) < 0) warns.push('Total Assets / Cash is negative — consider adding an Opening Balance / Capital Injection.');
+        warnBox.style.display = warns.length ? '' : 'none';
+        warnBox.innerHTML = warns.map((w) => '⚠ ' + esc(w)).join('<br/>');
+      }
     }
+    async function loadFilteredReports() {
+      const qs = new URLSearchParams();
+      if ($('repStartDate').value) qs.set('start_date', $('repStartDate').value);
+      if ($('repEndDate').value) qs.set('end_date', $('repEndDate').value);
+      const r = await fetch(API + '/reports?' + qs.toString());
+      const d = await r.json();
+      if (d.reports) renderReports(d.reports);
+    }
+    $('btnRepFilter').onclick = loadFilteredReports;
+    $('btnRepReset').onclick = () => { $('repStartDate').value = ''; $('repEndDate').value = ''; loadFilteredReports(); };
 
     $('btnAddAcc').onclick = async () => {
       const r = await fetch(API + '/accounts/add', {
@@ -761,11 +832,13 @@
       box.scrollTop = box.scrollHeight;
     }
     renderAccAiHistory();
+    let accAiAbort = null;
     async function sendAccAiPrompt(customPrompt, forceMode) {
       const inp = $('txtAccAiPrompt');
       const prompt = (typeof customPrompt === 'string' ? customPrompt : inp.value || '').trim();
       if (!prompt) return;
-      if (typeof customPrompt !== 'string') inp.value = '';
+      if (accAiAbort) accAiAbort.abort();
+      if (typeof customPrompt !== 'string') { inp.value = ''; inp.style.height = 'auto'; }
       const mode = forceMode || ($('accAiMode') ? $('accAiMode').value : 'auto');
       const box = $('accAiMessages');
       const uDiv = document.createElement('div');
@@ -779,26 +852,101 @@
       box.appendChild(aDiv);
       box.scrollTop = box.scrollHeight;
 
+      const ctrl = new AbortController();
+      accAiAbort = ctrl;
+      $('btnAccAiSend').style.display = 'none';
+      $('btnAccAiCancel').style.display = '';
       try {
         const r = await fetch(API + '/ai/chat', {
           method: 'POST',
           headers: {'Content-Type':'application/json'},
           body: JSON.stringify({ prompt, mode, history: accAiHistory }),
+          signal: ctrl.signal,
         });
         const d = await r.json();
         if (!d.ok) { aDiv.textContent = 'Error: ' + (d.error || 'Failed'); return; }
         aDiv.textContent = (d.reply || '') + (d.action_note ? `\n\n[${d.action_note}]` : '');
+        if (Array.isArray(d.drafts) && d.drafts.length > 0) {
+          const wrap = document.createElement('div');
+          wrap.style.cssText = 'margin-top:8px;display:flex;flex-direction:column;gap:6px;';
+          d.drafts.forEach((dr, idx) => {
+            const card = document.createElement('div');
+            card.style.cssText = 'background:var(--card);border:1px solid var(--border);border-radius:8px;padding:8px;font-size:11.5px;';
+            const linesHtml = (dr.lines || []).map((l) => `<div>${esc(l.account_code)} — ${l.debit ? 'Debit ' + fmt(l.debit) : 'Credit ' + fmt(l.credit)}</div>`).join('');
+            card.innerHTML = `
+              <div style="font-weight:700;margin-bottom:4px;">Draft #${idx + 1} [${esc(dr.journal_type)}] ${esc(dr.entry_date)} — ${esc(dr.description)}</div>
+              <div style="margin-bottom:6px;">${linesHtml}</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button class="btn btn-primary" data-act="post" style="padding:2px 8px;font-size:11px;">✓ Post Journal</button>
+                <button class="btn" data-act="edit" style="padding:2px 8px;font-size:11px;">✎ Edit in Form</button>
+                <button class="btn btn-danger" data-act="discard" style="padding:2px 8px;font-size:11px;">✕ Discard</button>
+              </div>
+            `;
+            card.querySelector('[data-act="post"]').onclick = async () => {
+              const pr = await fetch(API + '/journals/post_batch', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ entries: [dr] }) });
+              const pd = await pr.json();
+              if (!pd.ok) return notify(pd.error || 'Post failed');
+              card.innerHTML = `<span style="color:var(--success);font-weight:700;">✓ Posted Journal #${pd.entries[0].id} (${esc(dr.description)})</span>`;
+              loadAll();
+            };
+            card.querySelector('[data-act="edit"]').onclick = () => {
+              resetJournalForm();
+              $('jDate').value = dr.entry_date || '';
+              $('jType').value = dr.journal_type || 'general';
+              $('jRef').value = dr.ref_no || '';
+              $('jDesc').value = dr.description || '';
+              $('jLines').innerHTML = '';
+              (dr.lines || []).forEach((l) => addJournalLine(l.account_code, l.debit || '', l.credit || ''));
+              document.querySelectorAll('.tab-btn').forEach((x) => x.classList.toggle('active', x.dataset.tab === 'journals'));
+              document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('active', p.id === 'p-journals'));
+            };
+            card.querySelector('[data-act="discard"]').onclick = () => card.remove();
+            wrap.appendChild(card);
+          });
+          if (d.drafts.length > 1) {
+            const postAllBtn = document.createElement('button');
+            postAllBtn.className = 'btn btn-primary';
+            postAllBtn.style.cssText = 'align-self:flex-start;padding:4px 10px;font-size:11.5px;';
+            postAllBtn.textContent = `✓ Post All (${d.drafts.length})`;
+            postAllBtn.onclick = async () => {
+              const pr = await fetch(API + '/journals/post_batch', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ entries: d.drafts }) });
+              const pd = await pr.json();
+              if (!pd.ok) return notify(pd.error || 'Post failed');
+              wrap.innerHTML = `<span style="color:var(--success);font-weight:700;">✓ Posted ${pd.posted_count} journals!</span>`;
+              loadAll();
+            };
+            wrap.appendChild(postAllBtn);
+          }
+          aDiv.appendChild(wrap);
+        }
         accAiHistory.push({ role: 'user', content: prompt }, { role: 'assistant', content: (d.reply || '') + (d.action_note ? `\n\n[${d.action_note}]` : '') });
         try { localStorage.setItem(ACC_CHAT_KEY, JSON.stringify(accAiHistory.slice(-40))); } catch {}
         if (d.mutated) loadAll();
       } catch (err) {
-        aDiv.textContent = 'Error: ' + err.message;
+        aDiv.textContent = err.name === 'AbortError' ? '⏹ Cancelled.' : ('Error: ' + err.message);
+      } finally {
+        if (accAiAbort === ctrl) {
+          accAiAbort = null;
+          $('btnAccAiSend').style.display = '';
+          $('btnAccAiCancel').style.display = 'none';
+        }
       }
       box.scrollTop = box.scrollHeight;
     }
     $('accAiMode').onchange = applyAccAiI18n;
     $('btnAccAiSend').onclick = () => sendAccAiPrompt();
-    $('txtAccAiPrompt').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendAccAiPrompt(); });
+    $('btnAccAiCancel').onclick = () => {
+      if (accAiAbort) accAiAbort.abort();
+      fetch('/api/cancel', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' }).catch(() => {});
+    };
+    $('txtAccAiPrompt').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendAccAiPrompt(); }
+    });
+    $('txtAccAiPrompt').addEventListener('input', () => {
+      const el = $('txtAccAiPrompt');
+      el.style.height = 'auto';
+      el.style.height = Math.min(el.scrollHeight, 110) + 'px';
+    });
 
     async function setupRecModel(btnId, repoId) {
       const btn = $(btnId);
