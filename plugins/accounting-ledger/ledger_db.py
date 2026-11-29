@@ -189,6 +189,45 @@ def switch_company(workspace_root: Path, company_id: str) -> Dict[str, Any]:
     raise ValueError("Company not found.")
 
 
+def delete_company(workspace_root: Path, company_id: str) -> Dict[str, Any]:
+    cid = (company_id or "").strip()
+    if not cid:
+        raise ValueError("Company id is required.")
+    meta = _load_companies_meta(workspace_root)
+    companies = list(meta.get("companies") or [])
+    if len(companies) <= 1:
+        raise ValueError("Cannot delete the only remaining project.")
+    target = None
+    remaining = []
+    for c in companies:
+        if c.get("id") == cid and target is None:
+            target = dict(c)
+        else:
+            remaining.append(c)
+    if not target:
+        raise ValueError("Company not found.")
+    meta["companies"] = remaining
+    if meta.get("active_id") == cid:
+        meta["active_id"] = remaining[0]["id"]
+    _save_companies_meta(workspace_root, meta)
+
+    # Remove the project's SQLite file if not referenced by any remaining project
+    db_rel = target.get("db_file") or ""
+    still_used = any((c.get("db_file") or "") == db_rel for c in remaining)
+    if db_rel and not still_used:
+        base = _base_dir(workspace_root).resolve()
+        db_path = (base / db_rel).resolve()
+        try:
+            db_path.relative_to(base)
+            for suffix in ("", "-wal", "-shm"):
+                p = Path(str(db_path) + suffix)
+                if p.exists() and p.is_file():
+                    p.unlink()
+        except (ValueError, OSError):
+            pass
+    return target
+
+
 def get_db_path(workspace_root: Path) -> Path:
     base = _base_dir(workspace_root)
     comp = get_active_company(workspace_root)

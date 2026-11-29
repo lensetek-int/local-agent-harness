@@ -282,6 +282,18 @@ def handle_request(
             except Exception as exc:
                 return 400, {"error": str(exc)}
 
+        if sub == "company/delete":
+            try:
+                deleted = ledger_db.delete_company(ws, str(body.get("id", "")))
+                return 200, {
+                    "ok": True,
+                    "deleted": deleted,
+                    "company": ledger_db.get_active_company(ws),
+                    "companies": ledger_db.list_companies(ws),
+                }
+            except Exception as exc:
+                return 400, {"error": str(exc)}
+
         if sub == "import":
             fname = str(body.get("filename", "")).strip()
             b64 = str(body.get("content_base64", "")).strip()

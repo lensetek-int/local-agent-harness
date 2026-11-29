@@ -65,6 +65,20 @@ def handle_request(
             target.write_text(content, encoding="utf-8")
             return 200, {"ok": True, "path": rel}
 
+        if sub == "file/delete":
+            rel = str(body.get("path", "")).strip()
+            if not rel:
+                return 400, {"error": "Missing path"}
+            target = (ws / rel).resolve()
+            try:
+                target.relative_to(ws)
+            except ValueError:
+                return 403, {"error": "Access denied outside workspace"}
+            if not target.exists() or not target.is_file():
+                return 404, {"error": "File not found"}
+            target.unlink()
+            return 200, {"ok": True, "path": rel}
+
         if sub == "wiring/analyze":
             code = str(body.get("code", ""))
             board = str(body.get("board", "esp32"))

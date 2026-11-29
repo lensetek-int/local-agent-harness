@@ -101,6 +101,7 @@
     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
       <select id="selCompany" style="max-width:170px;font-weight:600;" title="Switch Company / Accounting Project"></select>
       <button class="btn" id="btnNewCompany" style="padding:4px 8px;font-size:11px;" title="Create New Company Project">+ Project</button>
+      <button class="btn btn-danger" id="btnDeleteCompany" style="padding:4px 8px;font-size:11px;display:none;" title="Delete Active Company Project">🗑 Delete</button>
       <span id="compBadge" style="font-size:11px;color:var(--muted);"></span>
     </div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
@@ -656,6 +657,7 @@
       }
       if (Array.isArray(d.companies)) {
         $('selCompany').innerHTML = d.companies.map((c) => `<option value="${esc(c.id)}" ${c.id === activeCompany.id ? 'selected' : ''}>${esc(c.name)} (${esc(c.currency)})</option>`).join('');
+        $('btnDeleteCompany').style.display = d.companies.length > 1 ? '' : 'none';
       }
       accountsCache = d.accounts || [];
       lastReports = d.reports;
@@ -732,6 +734,25 @@
       const d = await r.json();
       if (!d.ok) return notify(d.error || 'Failed');
       notify('Created project: ' + d.company.name);
+      resetJournalForm();
+      loadAll();
+    };
+    $('btnDeleteCompany').onclick = async () => {
+      if (!activeCompany || !activeCompany.id) return;
+      const ok = await uiConfirm(
+        'Delete Project',
+        `Delete project "${activeCompany.name}" and its ledger database? This cannot be undone.`,
+        { confirmText: 'Delete Project', danger: true }
+      );
+      if (!ok) return;
+      const r = await fetch(API + '/company/delete', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ id: activeCompany.id }),
+      });
+      const d = await r.json();
+      if (!d.ok) return notify(d.error || 'Delete failed');
+      notify('Deleted project: ' + (d.deleted?.name || activeCompany.name));
       resetJournalForm();
       loadAll();
     };
