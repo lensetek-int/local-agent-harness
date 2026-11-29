@@ -57,6 +57,43 @@
     .md-body pre code { background: none; padding: 0; }
     .md-body table { width: 100%; border-collapse: collapse; margin: 6px 0; font-size: 11.5px; }
     .md-body th,.md-body td { border: 1px solid var(--border); padding: 4px 6px; text-align: left; }
+    .gl-modal-overlay {
+      position: fixed; inset: 0; z-index: 9999;
+      background: rgba(15, 23, 42, 0.55); backdrop-filter: blur(4px);
+      display: none; align-items: flex-end; justify-content: center; padding: 0;
+    }
+    .gl-modal-overlay.open { display: flex; }
+    .gl-modal {
+      width: 100%; max-height: 92vh; background: var(--surface);
+      border: 1px solid var(--border); border-radius: 14px 14px 0 0;
+      display: flex; flex-direction: column; overflow: hidden;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.28);
+      animation: glModalUp 0.16s ease-out;
+    }
+    @media (min-width: 520px) {
+      .gl-modal-overlay { align-items: center; padding: 16px; }
+      .gl-modal { max-width: 440px; border-radius: 12px; }
+    }
+    @keyframes glModalUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+    .gl-modal-head {
+      padding: 12px 16px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      background: var(--subtle);
+    }
+    .gl-modal-head h3 { font-size: 14px; font-weight: 700; }
+    .gl-modal-body { padding: 14px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; font-size: 12.5px; }
+    .gl-modal-foot {
+      padding: 10px 16px; border-top: 1px solid var(--border);
+      display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap;
+      background: var(--surface);
+    }
+    .gl-field { display: flex; flex-direction: column; gap: 5px; }
+    .gl-field label { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+    .gl-field .input, .gl-field select { width: 100%; padding: 8px 10px; font-size: 13px; }
+    .gl-grid-2 { display: grid; grid-template-columns: 1fr; gap: 10px; }
+    @media (min-width: 420px) { .gl-grid-2 { grid-template-columns: 1fr 1fr; } }
+    .gl-error { font-size: 11.5px; color: var(--danger); font-weight: 500; display: none; }
+    .gl-error.show { display: block; }
   </style>
 </head>
 <body>
@@ -287,6 +324,19 @@
   </div><!-- /.gl3-main -->
   </div><!-- /.gl3-shell -->
 
+  <div class="gl-modal-overlay" id="glModalOverlay" role="dialog" aria-modal="true" aria-labelledby="glModalTitle">
+    <div class="gl-modal">
+      <div class="gl-modal-head">
+        <h3 id="glModalTitle">Dialog</h3>
+        <button type="button" class="btn" id="glModalClose" style="padding:2px 8px;font-size:12px;" aria-label="Close">✕</button>
+      </div>
+      <form id="glModalForm" novalidate>
+        <div class="gl-modal-body" id="glModalBody"></div>
+        <div class="gl-modal-foot" id="glModalFoot"></div>
+      </form>
+    </div>
+  </div>
+
   <script>
     const params = new URLSearchParams(location.search);
     document.documentElement.setAttribute('data-theme', params.get('theme') || 'light');
@@ -331,6 +381,126 @@
 
     function notify(msg) { window.parent.postMessage({ type: 'toast', message: msg }, '*'); }
     function esc(s) { return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+    function openCustomModal({ title, bodyHtml, confirmText = 'Confirm', confirmClass = 'btn-primary', cancelText = 'Cancel', onSubmit, onOpen }) {
+      return new Promise((resolve) => {
+        const overlay = $('glModalOverlay');
+        const form = $('glModalForm');
+        const body = $('glModalBody');
+        const foot = $('glModalFoot');
+        $('glModalTitle').textContent = title;
+        body.innerHTML = bodyHtml;
+        foot.innerHTML = `
+          ${cancelText ? `<button type="button" class="btn" id="glModalCancel">${esc(cancelText)}</button>` : ''}
+          <button type="submit" class="btn ${confirmClass}" id="glModalOk">${esc(confirmText)}</button>
+        `;
+        let settled = false;
+        const finish = (val) => {
+          if (settled) return;
+          settled = true;
+          overlay.classList.remove('open');
+          document.removeEventListener('keydown', onKey);
+          form.onsubmit = null;
+          $('glModalClose').onclick = null;
+          if ($('glModalCancel')) $('glModalCancel').onclick = null;
+          overlay.onclick = null;
+          resolve(val);
+        };
+        const onKey = (e) => { if (e.key === 'Escape') finish(null); };
+        document.addEventListener('keydown', onKey);
+        $('glModalClose').onclick = () => finish(null);
+        if ($('glModalCancel')) $('glModalCancel').onclick = () => finish(null);
+        overlay.onclick = (e) => { if (e.target === overlay) finish(null); };
+        form.onsubmit = (e) => {
+          e.preventDefault();
+          const res = onSubmit ? onSubmit(body) : true;
+          if (res !== false) finish(res);
+        };
+        overlay.classList.add('open');
+        if (onOpen) onOpen(body);
+        const firstInput = body.querySelector('input, select, textarea');
+        if (firstInput) setTimeout(() => { firstInput.focus(); if (firstInput.select) firstInput.select(); }, 20);
+      });
+    }
+
+    function uiConfirm(title, message, { confirmText = 'Delete', danger = true } = {}) {
+      return openCustomModal({
+        title,
+        bodyHtml: `<p style="line-height:1.5;color:var(--text);">${esc(message)}</p>`,
+        confirmText,
+        confirmClass: danger ? 'btn-danger' : 'btn-primary',
+        onSubmit: () => true,
+      });
+    }
+
+    function uiPrompt(title, label, defaultValue = '', { placeholder = '', confirmText = 'Save' } = {}) {
+      return openCustomModal({
+        title,
+        bodyHtml: `
+          <div class="gl-field">
+            <label for="glPromptInp">${esc(label)}</label>
+            <input type="text" class="input" id="glPromptInp" value="${esc(defaultValue)}" placeholder="${esc(placeholder)}" />
+            <div class="gl-error" id="glPromptErr">This field is required.</div>
+          </div>
+        `,
+        confirmText,
+        onSubmit: (body) => {
+          const val = body.querySelector('#glPromptInp').value.trim();
+          if (!val) { body.querySelector('#glPromptErr').classList.add('show'); return false; }
+          return val;
+        },
+      });
+    }
+
+    function openNewProjectModal() {
+      return openCustomModal({
+        title: 'Create New Accounting Project',
+        confirmText: 'Create Project',
+        bodyHtml: `
+          <div class="gl-field">
+            <label for="npName">Company / Project Name</label>
+            <input type="text" class="input" id="npName" placeholder="e.g. PT Maju Jaya" />
+            <div class="gl-error" id="npNameErr">Company / Project name is required.</div>
+          </div>
+          <div class="gl-grid-2">
+            <div class="gl-field">
+              <label for="npCurr">Currency</label>
+              <select id="npCurr">
+                <option value="IDR" selected>IDR (Indonesian Rupiah)</option>
+                <option value="USD">USD (US Dollar)</option>
+                <option value="SGD">SGD (Singapore Dollar)</option>
+                <option value="EUR">EUR (Euro)</option>
+              </select>
+            </div>
+            <div class="gl-field">
+              <label for="npTax">Default Tax Rate (%)</label>
+              <input type="number" class="input" id="npTax" value="11" min="0" max="100" step="0.1" />
+            </div>
+          </div>
+          <div class="gl-field">
+            <label for="npProf">Chart of Accounts (CoA) Profile</label>
+            <select id="npProf">
+              <option value="service" selected>Service (Jasa)</option>
+              <option value="trading">Trading (Dagang / Retail)</option>
+              <option value="minimal">Minimal (Basic)</option>
+            </select>
+          </div>
+        `,
+        onSubmit: (body) => {
+          const name = body.querySelector('#npName').value.trim();
+          if (!name) {
+            body.querySelector('#npNameErr').classList.add('show');
+            body.querySelector('#npName').focus();
+            return false;
+          }
+          const curr = (body.querySelector('#npCurr').value || 'IDR').trim().toUpperCase();
+          const taxRaw = parseFloat(body.querySelector('#npTax').value);
+          const tax = Number.isFinite(taxRaw) ? taxRaw : 11;
+          const prof = (body.querySelector('#npProf').value || 'service').trim().toLowerCase();
+          return { name, curr, tax, prof };
+        },
+      });
+    }
     function fmt(n) {
       const curr = (activeCompany && activeCompany.currency) ? activeCompany.currency + ' ' : '';
       return curr + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -524,15 +694,16 @@
         const tr = document.createElement('tr');
         tr.innerHTML = `<td><code>${esc(a.code)}</code></td><td>${esc(a.name)}</td><td>${esc(a.type)}</td><td>${esc(a.normal_balance)}</td><td style="display:flex;gap:4px;"><button class="btn" data-act="edit" style="padding:2px 6px;font-size:11px;">Edit</button><button class="btn btn-danger" data-act="del" style="padding:2px 6px;font-size:11px;">✕</button></td>`;
         tr.querySelector('[data-act="edit"]').onclick = async () => {
-          const nextName = prompt(`Edit account name for ${a.code}:`, a.name);
-          if (!nextName || !nextName.trim()) return;
-          const res = await fetch(API + '/accounts/update', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ code: a.code, name: nextName.trim(), type: a.type }) });
+          const nextName = await uiPrompt('Edit Account', `Account name for ${a.code}:`, a.name);
+          if (!nextName) return;
+          const res = await fetch(API + '/accounts/update', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ code: a.code, name: nextName, type: a.type }) });
           const jd = await res.json();
           if (!jd.ok) return notify(jd.error || 'Failed');
           notify('Account updated'); loadAll();
         };
         tr.querySelector('[data-act="del"]').onclick = async () => {
-          if (!confirm(`Delete account ${a.code} (${a.name})?`)) return;
+          const ok = await uiConfirm('Delete Account', `Delete account ${a.code} (${a.name})?`);
+          if (!ok) return;
           const res = await fetch(API + '/accounts/delete', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ code: a.code }) });
           const jd = await res.json();
           if (!jd.ok) return notify(jd.error || 'Cannot delete');
@@ -551,12 +722,9 @@
       loadAll();
     };
     $('btnNewCompany').onclick = async () => {
-      const name = prompt('New Company / Project Name:');
-      if (!name || !name.trim()) return;
-      const curr = (prompt('Currency code (IDR, USD, SGD, EUR):', 'IDR') || 'IDR').trim().toUpperCase();
-      const tax = parseFloat(prompt('Tax rate % (e.g. 11):', '11') || '11');
-      const prof = (prompt('CoA Profile (service / trading / minimal):', 'service') || 'service').trim().toLowerCase();
-      const r = await fetch(API + '/company/create', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name: name.trim(), currency: curr, tax_rate: tax, coa_profile: prof }) });
+      const form = await openNewProjectModal();
+      if (!form) return;
+      const r = await fetch(API + '/company/create', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name: form.name, currency: form.curr, tax_rate: form.tax, coa_profile: form.prof }) });
       const d = await r.json();
       if (!d.ok) return notify(d.error || 'Failed');
       notify('Created project: ' + d.company.name);
@@ -627,7 +795,8 @@
           $('p-journals').scrollTop = 0;
         };
         div.querySelector('[data-act="del"]').onclick = async () => {
-          if (!confirm(`Delete journal #${j.id}?`)) return;
+          const ok = await uiConfirm('Delete Journal', `Delete journal #${j.id}?`);
+          if (!ok) return;
           await fetch(API + '/journals/delete', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ entry_id: j.id }) });
           if (editingJournalId === j.id) resetJournalForm();
           loadAll();
@@ -684,7 +853,8 @@
         box.querySelectorAll('[data-del-id]').forEach((btn) => {
           btn.onclick = async () => {
             const eid = Number(btn.dataset.delId);
-            if (!confirm(`Delete suspicious journal #${eid}?`)) return;
+            const ok = await uiConfirm('Delete Suspicious Journal', `Delete suspicious journal #${eid}?`);
+            if (!ok) return;
             await fetch(API + '/journals/delete', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ entry_id: eid }) });
             notify(`Deleted journal #${eid}`);
             await loadAll();

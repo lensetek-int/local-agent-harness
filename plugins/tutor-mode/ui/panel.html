@@ -78,6 +78,26 @@
     .slide-thumbs { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
     .slide-thumb { min-width: 130px; max-width: 150px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); cursor: pointer; font-size: 11px; text-align: left; flex-shrink: 0; }
     .slide-thumb.active { border-color: var(--accent); background: var(--accent-soft); }
+    .tm-modal-overlay {
+      position: fixed; inset: 0; z-index: 9999;
+      background: rgba(15, 23, 42, 0.55); backdrop-filter: blur(4px);
+      display: none; align-items: flex-end; justify-content: center; padding: 0;
+    }
+    .tm-modal-overlay.open { display: flex; }
+    .tm-modal {
+      width: 100%; max-height: 92vh; background: var(--surface);
+      border: 1px solid var(--border); border-radius: 14px 14px 0 0;
+      display: flex; flex-direction: column; overflow: hidden;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.28);
+    }
+    @media (min-width: 520px) {
+      .tm-modal-overlay { align-items: center; padding: 16px; }
+      .tm-modal { max-width: 400px; border-radius: 12px; }
+    }
+    .tm-modal-head { padding: 12px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; background: var(--subtle); }
+    .tm-modal-head h3 { font-size: 14px; font-weight: 700; }
+    .tm-modal-body { padding: 14px 16px; font-size: 13px; line-height: 1.5; }
+    .tm-modal-foot { padding: 10px 16px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 8px; }
   </style>
 </head>
 <body>
@@ -219,6 +239,20 @@
     </main>
   </div>
 
+  <div class="tm-modal-overlay" id="tmModalOverlay" role="dialog" aria-modal="true" aria-labelledby="tmModalTitle">
+    <div class="tm-modal">
+      <div class="tm-modal-head">
+        <h3 id="tmModalTitle">Confirm</h3>
+        <button type="button" class="btn" id="tmModalClose" style="padding:2px 8px;font-size:12px;" aria-label="Close">✕</button>
+      </div>
+      <div class="tm-modal-body" id="tmModalBody"></div>
+      <div class="tm-modal-foot">
+        <button type="button" class="btn" id="tmModalCancel">Cancel</button>
+        <button type="button" class="btn btn-danger" id="tmModalOk">Delete</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     const params = new URLSearchParams(location.search);
     document.documentElement.setAttribute('data-theme', params.get('theme') || 'light');
@@ -230,6 +264,34 @@
 
     function notify(msg) { window.parent.postMessage({ type: 'toast', message: msg }, '*'); }
     function esc(s) { return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+    function tmConfirm(title, message) {
+      return new Promise((resolve) => {
+        const overlay = $('tmModalOverlay');
+        $('tmModalTitle').textContent = title;
+        $('tmModalBody').textContent = message;
+        let settled = false;
+        const finish = (ok) => {
+          if (settled) return;
+          settled = true;
+          overlay.classList.remove('open');
+          document.removeEventListener('keydown', onKey);
+          $('tmModalClose').onclick = null;
+          $('tmModalCancel').onclick = null;
+          $('tmModalOk').onclick = null;
+          overlay.onclick = null;
+          resolve(ok);
+        };
+        const onKey = (e) => { if (e.key === 'Escape') finish(false); };
+        document.addEventListener('keydown', onKey);
+        $('tmModalClose').onclick = () => finish(false);
+        $('tmModalCancel').onclick = () => finish(false);
+        $('tmModalOk').onclick = () => finish(true);
+        overlay.onclick = (e) => { if (e.target === overlay) finish(false); };
+        overlay.classList.add('open');
+        setTimeout(() => $('tmModalOk').focus(), 20);
+      });
+    }
 
     document.querySelectorAll('.tab-btn').forEach((b) => {
       b.onclick = () => {
@@ -256,7 +318,8 @@
         row.onclick = (e) => { if (!e.target.closest('button')) selectBook(b.id); };
         row.querySelector('button').onclick = async (e) => {
           e.stopPropagation();
-          if (!confirm(`Delete "${b.title}"?`)) return;
+          const ok = await tmConfirm('Delete Book', `Delete "${b.title}"?`);
+          if (!ok) return;
           await fetch(API + '/book/delete', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ book_id: b.id }) });
           if (activeBookId === b.id) { activeBookId = null; activeChapter = null; $('chaptersList').innerHTML = ''; }
           loadBooks();

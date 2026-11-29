@@ -1169,6 +1169,43 @@
       .topbar-center #btnPluginsDropdown { padding: 4px 9px !important; font-size: 11.5px !important; }
       .topbar-right { gap: 6px; }
     }
+    .app-modal-overlay {
+      position: fixed; inset: 0; z-index: 12000;
+      background: rgba(15, 23, 42, 0.55); backdrop-filter: blur(4px);
+      display: none; align-items: flex-end; justify-content: center; padding: 0;
+    }
+    .app-modal-overlay.open { display: flex; }
+    .app-modal {
+      width: 100%; max-height: 90vh; background: var(--bg-surface);
+      border: 1px solid var(--border); border-radius: 14px 14px 0 0;
+      display: flex; flex-direction: column; overflow: hidden;
+      box-shadow: var(--shadow-md);
+      animation: appModalUp 0.16s ease-out;
+    }
+    @media (min-width: 520px) {
+      .app-modal-overlay { align-items: center; padding: 16px; }
+      .app-modal { max-width: 440px; border-radius: var(--radius-lg); }
+    }
+    @keyframes appModalUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+    .app-modal-head {
+      padding: 12px 16px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      background: var(--bg-canvas);
+    }
+    .app-modal-head h3 { font-size: 14px; font-weight: 600; }
+    .app-modal-body { padding: 14px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; font-size: 13px; line-height: 1.5; }
+    .app-modal-foot {
+      padding: 10px 16px; border-top: 1px solid var(--border);
+      display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap;
+      background: var(--bg-surface);
+    }
+    .app-modal-input {
+      width: 100%; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--bg-canvas);
+      color: var(--text-main); font-size: 13px;
+    }
+    .app-modal-err { font-size: 11.5px; color: var(--danger); display: none; }
+    .app-modal-err.show { display: block; }
   </style>
 </head>
 <body>
@@ -1474,6 +1511,19 @@
   <div class="tree-ctx-menu" id="treeCtxMenu"></div>
   <div class="toast" id="toast"></div>
 
+  <div class="app-modal-overlay" id="appModalOverlay" role="dialog" aria-modal="true" aria-labelledby="appModalTitle">
+    <div class="app-modal">
+      <div class="app-modal-head">
+        <h3 id="appModalTitle">Dialog</h3>
+        <button type="button" class="btn" id="appModalClose" style="padding:2px 8px;font-size:12px;" aria-label="Close">✕</button>
+      </div>
+      <form id="appModalForm" novalidate>
+        <div class="app-modal-body" id="appModalBody"></div>
+        <div class="app-modal-foot" id="appModalFoot"></div>
+      </form>
+    </div>
+  </div>
+
   <script>
     const state = {
       currentDir: '',
@@ -1536,6 +1586,84 @@
     // Lightweight Safe Markdown Renderer
     function escapeHtml(s) {
       return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    function openAppModal({ title, bodyHtml, confirmText = 'Confirm', confirmClass = 'btn-primary', cancelText = 'Cancel', onSubmit }) {
+      return new Promise((resolve) => {
+        const overlay = $('appModalOverlay');
+        const form = $('appModalForm');
+        const body = $('appModalBody');
+        const foot = $('appModalFoot');
+        $('appModalTitle').textContent = title;
+        body.innerHTML = bodyHtml;
+        foot.innerHTML = `
+          ${cancelText ? `<button type="button" class="btn" id="appModalCancel">${escapeHtml(cancelText)}</button>` : ''}
+          <button type="submit" class="btn ${confirmClass}" id="appModalOk">${escapeHtml(confirmText)}</button>
+        `;
+        let settled = false;
+        const finish = (val) => {
+          if (settled) return;
+          settled = true;
+          overlay.classList.remove('open');
+          document.removeEventListener('keydown', onKey);
+          form.onsubmit = null;
+          $('appModalClose').onclick = null;
+          if ($('appModalCancel')) $('appModalCancel').onclick = null;
+          overlay.onclick = null;
+          resolve(val);
+        };
+        const onKey = (e) => { if (e.key === 'Escape') finish(null); };
+        document.addEventListener('keydown', onKey);
+        $('appModalClose').onclick = () => finish(null);
+        if ($('appModalCancel')) $('appModalCancel').onclick = () => finish(null);
+        overlay.onclick = (e) => { if (e.target === overlay) finish(null); };
+        form.onsubmit = (e) => {
+          e.preventDefault();
+          const res = onSubmit ? onSubmit(body) : true;
+          if (res !== false) finish(res);
+        };
+        overlay.classList.add('open');
+        const inp = body.querySelector('input, select, textarea');
+        if (inp) setTimeout(() => { inp.focus(); if (inp.select) inp.select(); }, 20);
+        else setTimeout(() => $('appModalOk').focus(), 20);
+      });
+    }
+
+    function appConfirm(title, message, { confirmText = 'Confirm', danger = false } = {}) {
+      return openAppModal({
+        title,
+        bodyHtml: `<p>${escapeHtml(message)}</p>`,
+        confirmText,
+        confirmClass: danger ? 'btn-danger' : 'btn-primary',
+        onSubmit: () => true,
+      });
+    }
+
+    function appPrompt(title, label, defaultValue = '', { confirmText = 'Save' } = {}) {
+      return openAppModal({
+        title,
+        bodyHtml: `
+          <label style="font-size:12px;font-weight:600;color:var(--text-muted);" for="appPromptInp">${escapeHtml(label)}</label>
+          <input type="text" class="app-modal-input" id="appPromptInp" value="${escapeHtml(defaultValue)}" />
+          <div class="app-modal-err" id="appPromptErr">This field cannot be empty.</div>
+        `,
+        confirmText,
+        onSubmit: (body) => {
+          const v = body.querySelector('#appPromptInp').value.trim();
+          if (!v) { body.querySelector('#appPromptErr').classList.add('show'); return false; }
+          return v;
+        },
+      });
+    }
+
+    function appAlert(title, bodyHtml) {
+      return openAppModal({
+        title,
+        bodyHtml,
+        confirmText: 'Close',
+        cancelText: '',
+        onSubmit: () => true,
+      });
     }
 
     function renderMarkdown(text) {
@@ -1806,7 +1934,7 @@
         showToast('At least one chat tab must remain open');
         return;
       }
-      if (!confirm('Tutup tab chat ini? Pastikan percakapan sudah selesai (riwayat tersimpan dapat dibuka kembali dari tab Sessions).')) {
+      if (!(await appConfirm('Close Chat Tab', 'Tutup tab chat ini? Pastikan percakapan sudah selesai (riwayat tersimpan dapat dibuka kembali dari tab Sessions).', { confirmText: 'Close Tab' }))) {
         return;
       }
       tabs.splice(idx, 1);
@@ -1865,8 +1993,8 @@
         m.appendChild(b);
       };
       addItem('Rename', false, async () => {
-        const nextName = prompt('Rename session:', sess.name || sess.id);
-        if (!nextName || !nextName.trim()) return;
+        const nextName = await appPrompt('Rename Session', 'Session name:', sess.name || sess.id);
+        if (!nextName) return;
         const r = await fetch('/api/sessions/rename', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1890,7 +2018,7 @@
         showToast('Session exported to JSON');
       });
       addItem('Delete', true, async () => {
-        if (!confirm(`Delete session "${sess.name || sess.id}"?`)) return;
+        if (!(await appConfirm('Delete Session', `Delete session "${sess.name || sess.id}"?`, { confirmText: 'Delete', danger: true }))) return;
         const r = await fetch('/api/sessions/delete', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2983,7 +3111,7 @@
         const btn = card.querySelector('[data-act="install"], [data-act="uninstall"]');
         btn.onclick = async () => {
           const act = btn.dataset.act;
-          if (act === 'uninstall' && !confirm(`Uninstall and remove plugin "${p.name || p.id}"?`)) return;
+          if (act === 'uninstall' && !(await appConfirm('Uninstall Plugin', `Uninstall and remove plugin "${p.name || p.id}"?`, { confirmText: 'Uninstall', danger: true }))) return;
           btn.disabled = true;
           btn.textContent = act === 'install' ? 'Installing...' : 'Removing...';
           try {
@@ -3060,7 +3188,7 @@
           useBtn.onclick = () => updateSetting({ model: m.path });
         }
         card.querySelector('[data-act="delete"]').onclick = async () => {
-          if (!confirm(`Delete or unregister model "${m.name}"?`)) return;
+          if (!(await appConfirm('Delete Model', `Delete or unregister model "${m.name}"?`, { confirmText: 'Delete', danger: true }))) return;
           const res = await fetch('/api/models/delete', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -3754,8 +3882,11 @@
     $('btnDismissUpdate').onclick = () => { $('updateBanner').style.display = 'none'; };
     $('btnShowWhatsNew').onclick = () => {
       if (!latestUpdateInfo) return;
-      const notes = (latestUpdateInfo.whats_new || []).map((x) => `• ${x}`).join('\n');
-      alert(`What's New in v${latestUpdateInfo.latest_version}:\n\n${notes || 'Latest improvements & bug fixes.'}`);
+      const items = latestUpdateInfo.whats_new || [];
+      const listHtml = items.length
+        ? `<ul style="padding-left:18px;margin:0;display:flex;flex-direction:column;gap:4px;">${items.map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul>`
+        : '<p>Latest improvements &amp; bug fixes.</p>';
+      appAlert(`What's New in v${latestUpdateInfo.latest_version}`, listHtml);
     };
     $('btnApplyUpdate').onclick = async () => {
       const btn = $('btnApplyUpdate');
