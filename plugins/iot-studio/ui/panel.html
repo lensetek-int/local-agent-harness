@@ -112,8 +112,14 @@
         <div id="iotAiMessages" style="flex:1;overflow-y:auto;padding:8px 12px;display:flex;flex-direction:column;gap:6px;font-size:12px;">
           <div style="color:var(--muted);">Ask AI to generate ESP32/Arduino code, debug compiler errors, or fix pin conflicts.</div>
         </div>
-        <div style="display:flex;gap:6px;padding:6px 10px;border-top:1px solid var(--border);background:var(--subtle);align-items:center;">
-          <input type="text" class="input" id="txtIotAiPrompt" placeholder="e.g. Generate DHT22 + OLED sketch or debug compile error..." style="flex:1;" />
+        <div id="iotQuickChips" style="display:flex;gap:5px;flex-wrap:wrap;padding:4px 10px;border-top:1px solid var(--border);background:var(--card);"></div>
+        <div style="display:flex;gap:6px;padding:6px 10px;border-top:1px solid var(--border);background:var(--subtle);align-items:center;flex-wrap:wrap;">
+          <select id="iotAiMode" style="font-size:11.5px;padding:4px 6px;">
+            <option value="auto">✨ Auto</option>
+            <option value="explain">💬 Explain</option>
+            <option value="execute">⚡ Execute Code</option>
+          </select>
+          <input type="text" class="input" id="txtIotAiPrompt" placeholder="Ask how code/pins work, or generate DHT22 + OLED sketch..." style="flex:1;min-width:140px;" />
           <button class="btn btn-primary" id="btnIotAiSend" style="padding:4px 10px;">Send</button>
         </div>
       </div>
@@ -125,13 +131,50 @@
     document.documentElement.setAttribute('data-theme', params.get('theme') || 'light');
     const $ = (id) => document.getElementById(id);
     const API = '/api/plugin/iot-studio';
-    let serialConnected = false, serialNextIdx = 0, serialTimer = null;
+    let serialConnected = false, serialNextIdx = 0, serialTimer = null, uiLang = 'en';
+
+    const IOT_AI_I18N = {
+      en: { auto: '✨ Auto', explain: '💬 Explain', execute: '⚡ Execute Code', ph_auto: 'Ask how code/pins work or generate firmware sketch...', ph_explain: 'Ask how this code works, pin wiring, or why an error happened...', ph_execute: 'Describe the firmware or code changes to generate...', chips: ['Explain how this code works', 'Why is there a compile/pin error?'] },
+      id: { auto: '✨ Otomatis', explain: '💬 Jelaskan', execute: '⚡ Eksekusi Kode', ph_auto: 'Tanya cara kerja kode/pin atau minta buat sketch...', ph_explain: 'Tanya cara kerja kode, wiring pin, atau penyebab error...', ph_execute: 'Perintahkan AI membuat atau mengubah kode sketch...', chips: ['Jelaskan cara kerja kode ini', 'Kenapa error / pin bermasalah?'] },
+      cn: { auto: '✨ 自动', explain: '💬 解释', execute: '⚡ 生成代码', ph_auto: '询问代码/引脚原理或生成固件代码...', ph_explain: '询问代码如何工作、引脚接线或报错原因...', ph_execute: '描述要生成或修改的固件代码...', chips: ['解释这段代码如何工作', '为什么编译或引脚报错？'] },
+      ja: { auto: '✨ 自動', explain: '💬 解説', execute: '⚡ コード生成', ph_auto: 'コードやピンの仕組みを質問、またはスケッチ生成...', ph_explain: 'このコードの動作、配線、エラー原因を質問...', ph_execute: '生成・修正したいファームウェアを指示...', chips: ['このコードの仕組みを説明して', 'コンパイル/ピンエラーの原因は？'] },
+      ko: { auto: '✨ 자동', explain: '💬 설명', execute: '⚡ 코드 실행', ph_auto: '코드/핀 동작을 묻거나 펌웨어 스케치 생성...', ph_explain: '코드 동작 원리, 핀 배선, 오류 원인을 질문...', ph_execute: '생성하거나 수정할 펌웨어 코드를 지시...', chips: ['이 코드가 어떻게 작동하나요?', '컴파일/핀 오류가 왜 나나요?'] },
+      es: { auto: '✨ Auto', explain: '💬 Explicar', execute: '⚡ Generar Código', ph_auto: 'Pregunta cómo funciona el código/pines o genera firmware...', ph_explain: 'Pregunta cómo funciona este código, pines o errores...', ph_execute: 'Describe el código o cambio de firmware a generar...', chips: ['Explica cómo funciona este código', '¿Por qué hay error de compilación/pin?'] },
+      fr: { auto: '✨ Auto', explain: '💬 Expliquer', execute: '⚡ Générer Code', ph_auto: 'Demandez comment marche le code/broches ou générez...', ph_explain: 'Demandez comment fonctionne ce code ou l’erreur...', ph_execute: 'Décrivez le firmware ou la modification à générer...', chips: ['Explique comment ce code fonctionne', 'Pourquoi cette erreur de compilation/broche ?'] },
+      de: { auto: '✨ Auto', explain: '💬 Erklären', execute: '⚡ Code Erzeugen', ph_auto: 'Fragen Sie nach Code/Pins oder generieren Sie Firmware...', ph_explain: 'Fragen Sie wie der Code funktioniert oder warum ein Fehler auftritt...', ph_execute: 'Beschreiben Sie den zu erzeugenden Firmware-Code...', chips: ['Erkläre wie dieser Code funktioniert', 'Warum gibt es einen Compile-/Pin-Fehler?'] },
+      ar: { auto: '✨ تلقائي', explain: '💬 شرح', execute: '⚡ كتابة الكود', ph_auto: 'اسأل عن عمل الكود/المنافذ أو اطلب إنشاء كود...', ph_explain: 'اسأل كيف يعمل هذا الكود أو سبب الخطأ أو التوصيل...', ph_execute: 'صف الكود البرمجي أو التعديل المطلوب...', chips: ['اشرح كيف يعمل هذا الكود', 'ما سبب خطأ الترجمة أو المنافذ؟'] },
+    };
+    function applyIotAiI18n() {
+      const t = IOT_AI_I18N[uiLang] || IOT_AI_I18N.en;
+      const sel = $('iotAiMode');
+      if (sel && sel.options.length >= 3) {
+        sel.options[0].textContent = t.auto;
+        sel.options[1].textContent = t.explain;
+        sel.options[2].textContent = t.execute;
+      }
+      const mode = sel ? sel.value : 'auto';
+      $('txtIotAiPrompt').placeholder = mode === 'explain' ? t.ph_explain : (mode === 'execute' ? t.ph_execute : t.ph_auto);
+      const chipsBox = $('iotQuickChips');
+      if (chipsBox) {
+        chipsBox.innerHTML = '';
+        t.chips.forEach((q) => {
+          const b = document.createElement('button');
+          b.className = 'btn';
+          b.style.cssText = 'font-size:10.5px;padding:2px 7px;border-radius:10px;';
+          b.textContent = '💬 ' + q;
+          b.onclick = () => { if (sel) sel.value = 'explain'; applyIotAiI18n(); sendIotAiPrompt(q, 'explain'); };
+          chipsBox.appendChild(b);
+        });
+      }
+    }
 
     function notify(msg) { window.parent.postMessage({ type: 'toast', message: msg }, '*'); }
 
     async function loadStatus() {
       const r = await fetch(API + '/status');
       const d = await r.json();
+      if (d.language) { uiLang = d.language; }
+      applyIotAiI18n();
       const selP = $('selPort');
       const prevP = selP.value;
       selP.innerHTML = (d.ports && d.ports.length)
@@ -329,11 +372,12 @@
       box.scrollTop = box.scrollHeight;
     }
     renderIotAiHistory();
-    async function sendIotAiPrompt(customPrompt) {
+    async function sendIotAiPrompt(customPrompt, forceMode) {
       const inp = $('txtIotAiPrompt');
-      const prompt = (customPrompt || inp.value || '').trim();
+      const prompt = (typeof customPrompt === 'string' ? customPrompt : inp.value || '').trim();
       if (!prompt) return;
-      if (!customPrompt) inp.value = '';
+      if (typeof customPrompt !== 'string') inp.value = '';
+      const mode = forceMode || ($('iotAiMode') ? $('iotAiMode').value : 'auto');
       switchBottomTab('ai');
       const box = $('iotAiMessages');
       const uDiv = document.createElement('div');
@@ -353,6 +397,7 @@
           headers: {'Content-Type':'application/json'},
           body: JSON.stringify({
             prompt,
+            mode,
             code: $('codeEditor').value,
             board: $('selBoard').value,
             compile_output: $('compileOut').textContent,
@@ -386,6 +431,8 @@
       box.scrollTop = box.scrollHeight;
     }
 
+    $('iotAiMode').onchange = applyIotAiI18n;
+    applyIotAiI18n();
     $('btnIotAiSend').onclick = () => sendIotAiPrompt();
     $('txtIotAiPrompt').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendIotAiPrompt(); });
 

@@ -28,6 +28,7 @@ def handle_request(
     if method == "GET":
         if sub in ("", "summary"):
             return 200, {
+                "language": str(getattr(state, "language", "en") or "en"),
                 "company": ledger_db.get_active_company(ws),
                 "companies": ledger_db.list_companies(ws),
                 "accounts": ledger_db.list_accounts(ws),
@@ -187,6 +188,9 @@ def handle_request(
 
         if sub == "ai/chat":
             prompt = str(body.get("prompt", "")).strip()
+            mode = str(body.get("mode", "auto") or "auto").strip().lower()
+            if mode not in ("auto", "explain", "execute"):
+                mode = "auto"
             history = body.get("history") or []
             if not prompt:
                 return 400, {"error": "Prompt is required"}
@@ -216,24 +220,42 @@ def handle_request(
                     if not p.name.startswith(".")
                 ][:40]
 
-                sys_prompt = (
-                    f"You are an expert Double-Entry Accountant AI integrated with SQLite ledger and workspace files.\n"
-                    f"Today's date is {today_str}. Always use '{today_str}' when no date is specified.\n"
-                    f"Chart of Accounts: {coa_summary}\n"
-                    f"CRITICAL ACCOUNTING RULES:\n"
-                    f"1. Create ONE separate `add_journal` object per transaction (NEVER mix cash-in and cash-out in the same journal entry!).\n"
-                    f"2. Put the exact transaction item in `description` AND `memo` (e.g. 'Beli minyak', 'Masuk uang').\n"
-                    f"3. Every journal MUST have balanced Debit == Credit:\n"
-                    f"   - Cash In / Uang Masuk (no expense): Debit 1-101 Kas, Credit 4-101 Pendapatan Usaha (or 3-101 Modal).\n"
-                    f"   - Cash Out / Beli barang / Pengeluaran: Debit 5-101 Beban Operasional (with item in memo/description), Credit 1-101 Kas.\n"
-                    f"Example for 'masuk uang 100000 dan pengeluaran minyak 20000':\n"
-                    f"```json\n[\n"
-                    f"  {{\"action\": \"add_journal\", \"entry_date\": \"{today_str}\", \"journal_type\": \"cash_in\", \"ref_no\": \"\", \"description\": \"Penerimaan uang masuk\", \"lines\": [{{\"account_code\": \"1-101\", \"debit\": 100000, \"credit\": 0, \"memo\": \"Uang masuk\"}}, {{\"account_code\": \"4-101\", \"debit\": 0, \"credit\": 100000, \"memo\": \"Pendapatan\"}}]}},\n"
-                    f"  {{\"action\": \"add_journal\", \"entry_date\": \"{today_str}\", \"journal_type\": \"cash_out\", \"ref_no\": \"\", \"description\": \"Pembelian minyak\", \"lines\": [{{\"account_code\": \"5-101\", \"debit\": 20000, \"credit\": 0, \"memo\": \"Beli minyak\"}}, {{\"account_code\": \"1-101\", \"debit\": 0, \"credit\": 20000, \"memo\": \"Kas keluar beli minyak\"}}]}}\n"
-                    f"]\n```\n"
-                    f"Other supported actions: `delete_journal`, `add_account`, `read_file`, `write_file`, `append_file`, `edit_file`, `export_excel`.\n"
-                    f"Respond clearly in {lang_name}."
-                )
+                if mode == "explain":
+                    sys_prompt = (
+                        f"You are an expert Double-Entry Accounting Teacher & Explainer integrated with the user's SQLite ledger.\n"
+                        f"Today's date is {today_str}. Chart of Accounts: {coa_summary}\n"
+                        f"MODE: EXPLAIN ONLY.\n"
+                        f"STRICT RULES:\n"
+                        f"1. Do NOT output JSON action blocks (no add_journal, edit_journal, delete_journal, etc.) and do NOT modify any data.\n"
+                        f"2. Explain clearly in {lang_name} using simple, beginner-friendly language:\n"
+                        f"   - Why an account goes to Debit vs Credit (normal balances: Asset & Expense increase on Debit; Liability, Equity & Revenue increase on Credit).\n"
+                        f"   - Which Chart of Accounts code(s) a transaction should be posted to and why.\n"
+                        f"   - Reference the user's actual recent journals and balances when relevant."
+                    )
+                else:
+                    mode_note = (
+                        "\nMODE: EXECUTE — Focus on outputting the exact balanced JSON action block(s) requested."
+                        if mode == "execute" else ""
+                    )
+                    sys_prompt = (
+                        f"You are an expert Double-Entry Accountant AI integrated with SQLite ledger and workspace files.\n"
+                        f"Today's date is {today_str}. Always use '{today_str}' when no date is specified.\n"
+                        f"Chart of Accounts: {coa_summary}\n"
+                        f"CRITICAL ACCOUNTING RULES:\n"
+                        f"1. Create ONE separate `add_journal` object per transaction (NEVER mix cash-in and cash-out in the same journal entry!).\n"
+                        f"2. Put the exact transaction item in `description` AND `memo` (e.g. 'Beli minyak', 'Masuk uang').\n"
+                        f"3. Every journal MUST have balanced Debit == Credit:\n"
+                        f"   - Cash In / Uang Masuk (no expense): Debit 1-101 Kas, Credit 4-101 Pendapatan Usaha (or 3-101 Modal).\n"
+                        f"   - Cash Out / Beli barang / Pengeluaran: Debit 5-101 Beban Operasional (with item in memo/description), Credit 1-101 Kas.\n"
+                        f"Example for 'masuk uang 100000 dan pengeluaran minyak 20000':\n"
+                        f"```json\n[\n"
+                        f"  {{\"action\": \"add_journal\", \"entry_date\": \"{today_str}\", \"journal_type\": \"cash_in\", \"ref_no\": \"\", \"description\": \"Penerimaan uang masuk\", \"lines\": [{{\"account_code\": \"1-101\", \"debit\": 100000, \"credit\": 0, \"memo\": \"Uang masuk\"}}, {{\"account_code\": \"4-101\", \"debit\": 0, \"credit\": 100000, \"memo\": \"Pendapatan\"}}]}},\n"
+                        f"  {{\"action\": \"add_journal\", \"entry_date\": \"{today_str}\", \"journal_type\": \"cash_out\", \"ref_no\": \"\", \"description\": \"Pembelian minyak\", \"lines\": [{{\"account_code\": \"5-101\", \"debit\": 20000, \"credit\": 0, \"memo\": \"Beli minyak\"}}, {{\"account_code\": \"1-101\", \"debit\": 0, \"credit\": 20000, \"memo\": \"Kas keluar beli minyak\"}}]}}\n"
+                        f"]\n```\n"
+                        f"Other supported actions: `edit_journal`, `delete_journal`, `add_account`, `read_file`, `write_file`, `append_file`, `edit_file`, `export_excel`."
+                        f"{mode_note}\n"
+                        f"Respond clearly in {lang_name}."
+                    )
                 ctx_msg = (
                     f"Workspace files: {', '.join(ws_files)}\n"
                     f"Recent Journals ({len(journals)}): {json.dumps(journals[:10], ensure_ascii=False)}\n"
@@ -283,7 +305,7 @@ def handle_request(
                     return acts
 
                 reply = _call_llm(messages)
-                actions = _extract_actions(reply)
+                actions = [] if mode == "explain" else _extract_actions(reply)
                 mutated = False
                 notes = []
                 read_contents = []

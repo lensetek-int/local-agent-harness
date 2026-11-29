@@ -23,6 +23,7 @@ def handle_request(
     if method == "GET":
         if sub in ("", "status"):
             return 200, {
+                "language": str(getattr(state, "language", "en") or "en"),
                 "toolchain": iot_engine.get_toolchain_status(),
                 "ports": iot_engine.list_serial_ports(),
                 "sketches": iot_engine.list_sketch_files(ws),
@@ -98,6 +99,9 @@ def handle_request(
             import urllib.request
 
             prompt = str(body.get("prompt", "")).strip()
+            mode = str(body.get("mode", "auto") or "auto").strip().lower()
+            if mode not in ("auto", "explain", "execute"):
+                mode = "auto"
             code = str(body.get("code", ""))
             board = str(body.get("board", "esp32"))
             compile_out = str(body.get("compile_output", ""))[-1500:]
@@ -120,12 +124,24 @@ def handle_request(
                 }
                 lang_name = lang_map.get(lang, "English")
 
-                sys_prompt = (
-                    f"You are an embedded IoT & microcontroller AI engineer (Arduino, ESP32, STM32, MicroPython). "
-                    f"Help the user generate firmware code, debug compiler/serial errors, and design pin wiring. "
-                    f"When providing full or updated sketch code, wrap it in a ```cpp ... ``` block. "
-                    f"Respond clearly in {lang_name}."
-                )
+                if mode == "explain":
+                    sys_prompt = (
+                        f"You are an embedded IoT & microcontroller AI teacher (Arduino, ESP32, STM32, MicroPython). "
+                        f"MODE: EXPLAIN ONLY. Do NOT output full replacement ```cpp``` sketch blocks. "
+                        f"Explain clearly in {lang_name} how the current sketch works, pin/wiring logic, sensor behavior, "
+                        f"or the root cause of any compiler/serial error."
+                    )
+                else:
+                    mode_note = (
+                        " MODE: EXECUTE — Provide complete, ready-to-compile sketch code in a ```cpp ... ``` block."
+                        if mode == "execute"
+                        else " When providing full or updated sketch code, wrap it in a ```cpp ... ``` block."
+                    )
+                    sys_prompt = (
+                        f"You are an embedded IoT & microcontroller AI engineer (Arduino, ESP32, STM32, MicroPython). "
+                        f"Help the user generate firmware code, debug compiler/serial errors, and design pin wiring.{mode_note} "
+                        f"Respond clearly in {lang_name}."
+                    )
                 ctx_msg = (
                     f"Target Board: {board}\n"
                     f"Current Sketch:\n```cpp\n{code[:4000]}\n```\n"
@@ -148,8 +164,10 @@ def handle_request(
                 with urllib.request.urlopen(req, timeout=90) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                     reply = data["choices"][0]["message"]["content"]
-                m = re.search(r"```(?:cpp|c\+\+|ino|arduino|python)?\s*([\s\S]*?)```", reply, re.IGNORECASE)
-                extracted_code = m.group(1).strip() if m else ""
+                extracted_code = ""
+                if mode != "explain":
+                    m = re.search(r"```(?:cpp|c\+\+|ino|arduino|python)?\s*([\s\S]*?)```", reply, re.IGNORECASE)
+                    extracted_code = m.group(1).strip() if m else ""
                 return 200, {"ok": True, "reply": reply, "code": extracted_code}
             except Exception as exc:
                 return 500, {"error": f"IoT AI error: {exc}"}

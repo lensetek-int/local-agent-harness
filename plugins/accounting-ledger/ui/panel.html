@@ -236,12 +236,20 @@
   <!-- AI Accountant Tab -->
   <div class="panel" id="p-ai">
     <div class="card" style="display:flex;flex-direction:column;height:calc(100vh - 96px);min-height:320px;">
-      <div style="font-weight:700;font-size:13.5px;margin-bottom:8px;">🤖 AI Accountant (Auto-Post Journals, Edit/Delete, Reports & Excel/CSV)</div>
-      <div id="accAiMessages" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:8px;margin-bottom:8px;font-size:12.5px;">
-        <div style="color:var(--muted);">Contoh: "Catat penjualan tunai Rp 2.500.000 hari ini", "Hapus jurnal #3", atau "Analisa laba rugi saat ini".</div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <div style="font-weight:700;font-size:13.5px;">🤖 AI Accountant</div>
+        <select id="accAiMode" style="font-size:12px;padding:4px 8px;">
+          <option value="auto">✨ Auto</option>
+          <option value="explain">💬 Ask &amp; Explain</option>
+          <option value="execute">📝 Record / Execute</option>
+        </select>
       </div>
+      <div id="accAiMessages" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:8px;margin-bottom:6px;font-size:12.5px;">
+        <div id="accAiWelcome" style="color:var(--muted);">Ask why a transaction is Debit/Credit, which account code to use, or command AI to post/edit journals.</div>
+      </div>
+      <div id="accQuickChips" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;"></div>
       <div style="display:flex;gap:8px;">
-        <input type="text" class="input" id="txtAccAiPrompt" placeholder="Perintahkan AI untuk catat jurnal, hapus jurnal, baca file, atau analisa laporan..." style="flex:1;" />
+        <input type="text" class="input" id="txtAccAiPrompt" placeholder="Ask why Debit/Credit, which account to use, or command AI..." style="flex:1;" />
         <button class="btn btn-primary" id="btnAccAiSend">Send</button>
       </div>
     </div>
@@ -254,7 +262,42 @@
     document.documentElement.setAttribute('data-theme', params.get('theme') || 'light');
     const $ = (id) => document.getElementById(id);
     const API = '/api/plugin/accounting-ledger';
-    let accountsCache = [], lastReports = null, activeCompany = { id: 'default', name: 'Perusahaan Utama', currency: 'IDR', tax_name: 'PPN', tax_rate: 11 }, editingJournalId = null;
+    let accountsCache = [], lastReports = null, activeCompany = { id: 'default', name: 'Perusahaan Utama', currency: 'IDR', tax_name: 'PPN', tax_rate: 11 }, editingJournalId = null, uiLang = 'en';
+
+    const ACC_AI_I18N = {
+      en: { auto: '✨ Auto', explain: '💬 Ask & Explain', execute: '📝 Record / Execute', ph_auto: 'Ask why Debit/Credit or command AI to post/edit journals...', ph_explain: 'Ask why an entry is Debit/Credit or which account code to use...', ph_execute: 'Command AI to post, edit, delete journals or export Excel...', chips: ['Why is sales on Credit?', 'Which account for buying supplies?'], explain_btn: '❓ Explain' },
+      id: { auto: '✨ Otomatis', explain: '💬 Tanya & Jelaskan', execute: '📝 Catat / Eksekusi', ph_auto: 'Tanya alasan Debit/Kredit atau perintahkan catat jurnal...', ph_explain: 'Tanya kenapa masuk Debit/Kredit, atau transaksi ini masuk pos apa...', ph_execute: 'Perintahkan AI untuk catat, edit, hapus jurnal, atau ekspor Excel...', chips: ['Kenapa penjualan masuk Kredit?', 'Beli perlengkapan masuk pos akun apa?'], explain_btn: '❓ Jelaskan' },
+      cn: { auto: '✨ 自动', explain: '💬 提问与解释', execute: '📝 记账 / 执行', ph_auto: '询问借贷原因或指令AI记账...', ph_explain: '询问为什么记入借方/贷方，或应使用哪个科目...', ph_execute: '指令AI新增、修改、删除凭证或导出Excel...', chips: ['为什么销售记在贷方？', '采购用品应记入哪个科目？'], explain_btn: '❓ 解释' },
+      ja: { auto: '✨ 自動', explain: '💬 質問・解説', execute: '📝 記帳 / 実行', ph_auto: '借方・貸方の理由を質問、または仕訳を指示...', ph_explain: 'なぜ借方/貸方になるか、どの勘定科目を使うか質問...', ph_execute: '仕訳の登録・編集・削除やExcel出力を指示...', chips: ['なぜ売上は貸方ですか？', '備品購入はどの勘定科目？'], explain_btn: '❓ 解説' },
+      ko: { auto: '✨ 자동', explain: '💬 질문 및 설명', execute: '📝 분개 / 실행', ph_auto: '차변/대변 이유를 묻거나 분개 기록을 지시...', ph_explain: '왜 차변/대변인지 또는 어떤 계정과목인지 질문...', ph_execute: '분개 추가/수정/삭제 또는 Excel 내보내기 지시...', chips: ['왜 매출은 대변인가요?', '비품 구매는 어떤 계정과목?'], explain_btn: '❓ 설명' },
+      es: { auto: '✨ Auto', explain: '💬 Preguntar y Explicar', execute: '📝 Registrar / Ejecutar', ph_auto: 'Pregunta por qué Debe/Haber o pide registrar un asiento...', ph_explain: 'Pregunta por qué va al Debe/Haber o qué cuenta usar...', ph_execute: 'Ordena crear, editar, borrar asientos o exportar Excel...', chips: ['¿Por qué las ventas van al Haber?', '¿Qué cuenta usar para suministros?'], explain_btn: '❓ Explicar' },
+      fr: { auto: '✨ Auto', explain: '💬 Demander & Expliquer', execute: '📝 Enregistrer / Exécuter', ph_auto: 'Demandez pourquoi Débit/Crédit ou créez une écriture...', ph_explain: 'Demandez pourquoi Débit/Crédit ou quel compte utiliser...', ph_execute: 'Ordonnez de créer, modifier, supprimer ou exporter...', chips: ['Pourquoi les ventes sont au Crédit ?', 'Quel compte pour les fournitures ?'], explain_btn: '❓ Expliquer' },
+      de: { auto: '✨ Auto', explain: '💬 Fragen & Erklären', execute: '📝 Buchen / Ausführen', ph_auto: 'Fragen Sie nach Soll/Haben oder lassen Sie buchen...', ph_explain: 'Fragen Sie warum Soll/Haben oder welches Konto passt...', ph_execute: 'Buchungen erstellen, bearbeiten, löschen oder exportieren...', chips: ['Warum stehen Umsätze im Haben?', 'Welches Konto für Büromaterial?'], explain_btn: '❓ Erklären' },
+      ar: { auto: '✨ تلقائي', explain: '💬 سؤال وشرح', execute: '📝 تسجيل / تنفيذ', ph_auto: 'اسأل عن سبب المدين/الدائن أو اطلب تسجيل قيد...', ph_explain: 'اسأل لماذا مدين أو دائن أو أي حساب يجب استخدامه...', ph_execute: 'اطلب إضافة أو تعديل أو حذف قيود أو تصدير Excel...', chips: ['لماذا المبيعات في الجانب الدائن؟', 'ما الحساب المناسب لشراء المستلزمات؟'], explain_btn: '❓ شرح' },
+    };
+    function applyAccAiI18n() {
+      const t = ACC_AI_I18N[uiLang] || ACC_AI_I18N.en;
+      const sel = $('accAiMode');
+      if (sel && sel.options.length >= 3) {
+        sel.options[0].textContent = t.auto;
+        sel.options[1].textContent = t.explain;
+        sel.options[2].textContent = t.execute;
+      }
+      const mode = sel ? sel.value : 'auto';
+      $('txtAccAiPrompt').placeholder = mode === 'explain' ? t.ph_explain : (mode === 'execute' ? t.ph_execute : t.ph_auto);
+      const chipsBox = $('accQuickChips');
+      if (chipsBox) {
+        chipsBox.innerHTML = '';
+        t.chips.forEach((q) => {
+          const b = document.createElement('button');
+          b.className = 'btn';
+          b.style.cssText = 'font-size:11px;padding:3px 8px;border-radius:12px;';
+          b.textContent = '💬 ' + q;
+          b.onclick = () => { if (sel) sel.value = 'explain'; applyAccAiI18n(); sendAccAiPrompt(q, 'explain'); };
+          chipsBox.appendChild(b);
+        });
+      }
+    }
 
     function notify(msg) { window.parent.postMessage({ type: 'toast', message: msg }, '*'); }
     function esc(s) { return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
@@ -396,6 +439,8 @@
     async function loadAll() {
       const r = await fetch(API + '/summary');
       const d = await r.json();
+      if (d.language) { uiLang = d.language; }
+      applyAccAiI18n();
       if (d.company) {
         activeCompany = d.company;
         $('compBadge').textContent = `${activeCompany.currency} · ${activeCompany.tax_name || 'Tax'} ${activeCompany.tax_rate}%`;
@@ -496,12 +541,21 @@
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap;">
             <span><strong>#${j.id}</strong> [${esc(j.journal_type)}] ${esc(j.entry_date)} ${j.ref_no ? '· ' + esc(j.ref_no) : ''} — ${esc(j.description)}</span>
             <div style="display:flex;gap:4px;">
+              <button class="btn" data-act="explain" style="padding:2px 7px;font-size:11px;">${(ACC_AI_I18N[uiLang] || ACC_AI_I18N.en).explain_btn}</button>
               <button class="btn" data-act="edit" style="padding:2px 7px;font-size:11px;">Edit</button>
               <button class="btn btn-danger" data-act="del" style="padding:2px 7px;font-size:11px;">Delete</button>
             </div>
           </div>
           <table><tbody>${linesHtml}</tbody></table>
         `;
+        div.querySelector('[data-act="explain"]').onclick = () => {
+          document.querySelectorAll('.tab-btn').forEach((x) => x.classList.toggle('active', x.dataset.tab === 'ai'));
+          document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('active', p.id === 'p-ai'));
+          $('accAiMode').value = 'explain';
+          applyAccAiI18n();
+          const lineSummary = (j.lines || []).map((l) => `${l.account_code} ${l.account_name} (D:${l.debit || 0}, C:${l.credit || 0})`).join('; ');
+          sendAccAiPrompt(`Explain Journal #${j.id} (${j.description}): why are these accounts posted to Debit/Credit? [${lineSummary}]`, 'explain');
+        };
         div.querySelector('[data-act="edit"]').onclick = () => {
           editingJournalId = j.id;
           $('jFormTitle').textContent = `Editing Journal #${j.id}`;
@@ -643,11 +697,12 @@
       box.scrollTop = box.scrollHeight;
     }
     renderAccAiHistory();
-    async function sendAccAiPrompt() {
+    async function sendAccAiPrompt(customPrompt, forceMode) {
       const inp = $('txtAccAiPrompt');
-      const prompt = (inp.value || '').trim();
+      const prompt = (typeof customPrompt === 'string' ? customPrompt : inp.value || '').trim();
       if (!prompt) return;
-      inp.value = '';
+      if (typeof customPrompt !== 'string') inp.value = '';
+      const mode = forceMode || ($('accAiMode') ? $('accAiMode').value : 'auto');
       const box = $('accAiMessages');
       const uDiv = document.createElement('div');
       uDiv.style.cssText = 'align-self:flex-end;background:var(--accent);color:#fff;padding:7px 11px;border-radius:10px;max-width:85%;white-space:pre-wrap;';
@@ -664,7 +719,7 @@
         const r = await fetch(API + '/ai/chat', {
           method: 'POST',
           headers: {'Content-Type':'application/json'},
-          body: JSON.stringify({ prompt, history: accAiHistory }),
+          body: JSON.stringify({ prompt, mode, history: accAiHistory }),
         });
         const d = await r.json();
         if (!d.ok) { aDiv.textContent = 'Error: ' + (d.error || 'Failed'); return; }
@@ -677,7 +732,8 @@
       }
       box.scrollTop = box.scrollHeight;
     }
-    $('btnAccAiSend').onclick = sendAccAiPrompt;
+    $('accAiMode').onchange = applyAccAiI18n;
+    $('btnAccAiSend').onclick = () => sendAccAiPrompt();
     $('txtAccAiPrompt').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendAccAiPrompt(); });
 
     async function setupRecModel(btnId, repoId) {
