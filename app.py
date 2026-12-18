@@ -295,17 +295,23 @@ def start_llama_server(model_name):
             except Exception:
                 pass
 
-def check_api_auth(headers):
+_PAIRING_CODES = {}   # code -> {"expires": ts}
+_DEVICE_SESSIONS = set()
+
+
+def check_api_auth(headers, client_ip=None):
     cfg = load_env()
     api_key = cfg.get("API_KEY") or cfg.get("OPENAI_API_KEY")
-    if not api_key:
+    is_local = client_ip in (None, '127.0.0.1', '::1')
+    lan_bind = str(cfg.get("COMPANION_LAN_BIND", os.environ.get("COMPANION_LAN_BIND", "0"))).lower() in ("1", "true", "yes")
+    if not api_key and (is_local or not lan_bind):
         return True
     auth = headers.get('Authorization', '')
     if auth.startswith('Bearer '):
         token = auth[7:].strip()
-        if token == api_key:
+        if (api_key and token == api_key) or token in _DEVICE_SESSIONS:
             return True
-    elif headers.get('X-Api-Key') == api_key:
+    elif api_key and headers.get('X-Api-Key') == api_key:
         return True
     return False
 
@@ -4997,7 +5003,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(HTML_PAGE.encode('utf-8'))
         elif path in ('/v1/models', '/models'):
-            if not check_api_auth(self.headers):
+            if not check_api_auth(self.headers, self.client_address[0]):
                 self._send_json({"error": {"message": "Invalid API key.", "type": "invalid_request_error", "code": "invalid_api_key"}}, 401)
                 return
             models = get_available_models()
@@ -5027,7 +5033,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 })
             self._send_json({"object": "list", "data": model_data})
         elif path.startswith('/v1/models/') or path.startswith('/models/'):
-            if not check_api_auth(self.headers):
+            if not check_api_auth(self.headers, self.client_address[0]):
                 self._send_json({"error": {"message": "Invalid API key.", "type": "invalid_request_error", "code": "invalid_api_key"}}, 401)
                 return
             model_id = path.split('/')[-1]
@@ -5097,7 +5103,7 @@ class RequestHandler(BaseHTTPRequestHandler):
 
         # 1. OPENAI CHAT COMPLETIONS API (Untuk AI Agents: LangChain, CrewAI, AutoGen, Cursor, dll.)
         if path in ('/v1/chat/completions', '/chat/completions'):
-            if not check_api_auth(self.headers):
+            if not check_api_auth(self.headers, self.client_address[0]):
                 self._send_json({"error": {"message": "Invalid API key provided.", "type": "invalid_request_error", "code": "invalid_api_key"}}, 401)
                 return
 
@@ -5175,7 +5181,7 @@ class RequestHandler(BaseHTTPRequestHandler):
 
         # 2. OPENAI TEXT COMPLETIONS API
         elif path in ('/v1/completions', '/completions'):
-            if not check_api_auth(self.headers):
+            if not check_api_auth(self.headers, self.client_address[0]):
                 self._send_json({"error": {"message": "Invalid API key provided.", "type": "invalid_request_error", "code": "invalid_api_key"}}, 401)
                 return
 
@@ -5443,6 +5449,30 @@ class RequestHandler(BaseHTTPRequestHandler):
                     self._send_json({"error": "TTS synthesis failed"}, 500)
             except Exception as e:
                 self._send_json({"error": f"TTS error: {str(e)}"}, 500)
+        elif path == '/api/companion/pair/init':
+            if self.client_address[0] not in ('127.0.0.1', '::1'):
+                self._send_json({"error": "Localhost only"}, 403)
+                return
+            import secrets
+            code = f"{secrets.randbelow(900000) + 100000}"
+            _PAIRING_CODES[code] = {"expires": time.time() + 60.0}
+            self._send_json({"code": code, "ttl_seconds": 60})
+        elif path == '/api/companion/pair/exchange':
+            code = str(data.get('code', '')).strip()
+            entry = _PAIRING_CODES.pop(code, None)
+            if not entry or time.time() > entry["expires"]:
+                self._send_json({"error": "Invalid or expired pairing code"}, 401)
+                return
+            import secrets
+            session_token = f"dev_{secrets.token_urlsafe(24)}"
+            _DEVICE_SESSIONS.add(session_token)
+            self._send_json({"session_token": session_token})
+        elif path == '/api/companion/pair/revoke':
+            if self.client_address[0] not in ('127.0.0.1', '::1'):
+                self._send_json({"error": "Localhost only"}, 403)
+                return
+            _DEVICE_SESSIONS.clear()
+            self._send_json({"status": "revoked"})
         else:
             self.send_response(404)
             self.end_headers()
@@ -5450,14 +5480,16 @@ class RequestHandler(BaseHTTPRequestHandler):
 def main():
     cfg = load_env()
     port = cfg.get("APP_PORT", 3000)
+    lan_bind = str(cfg.get("COMPANION_LAN_BIND", os.environ.get("COMPANION_LAN_BIND", "0"))).lower() in ("1", "true", "yes")
+    bind_host = '0.0.0.0' if lan_bind else '127.0.0.1'
     print(f"==================================================")
-    print(f" Edge Studio aktif di: http://127.0.0.1:{port}")
+    print(f" Edge Studio aktif di: http://{bind_host}:{port}")
     print(f" OpenAI-Compatible API Base: http://127.0.0.1:{port}/v1")
     print(f" Chat Completions: http://127.0.0.1:{port}/v1/chat/completions")
     print(f" Mode Realtime Voice (Barge-in / Sela) & Multilingual Studio")
     print(f" Tekan Ctrl+C untuk keluar.")
     print(f"==================================================")
-    server = HTTPServer(('127.0.0.1', port), RequestHandler)
+    server = HTTPServer((bind_host, port), RequestHandler)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
